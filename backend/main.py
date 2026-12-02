@@ -1,15 +1,23 @@
+import re
 import uuid
-from datetime import date, datetime, timezone
-from typing import List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional, Set
 
 from fastapi import Depends, FastAPI, HTTPException, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database import Base, engine, get_db
 from models import AttendanceRecord, ClassSession, User
-from schemas import CheckInPayload, StudentConfigPayload, StudentScheduleItem
+from schemas import (
+    CheckInPayload,
+    RosterStudentItem,
+    StudentConfigPayload,
+    StudentScheduleItem,
+    TeacherClassItem,
+    TeacherOverridePayload,
+)
 from scraper import ensure_year_code_loaded, refresh_schedule, seed_database
 
 from utils import (
@@ -19,6 +27,7 @@ from utils import (
     ensure_utc,
     get_campus_timezone,
     parse_group_components,
+    resolve_year_specialization,
     to_campus_time,
 )
 
@@ -50,9 +59,72 @@ def get_current_user_id(authorization: Optional[str] = Header(None)) -> str:
     return user_id
 
 
+def get_current_teacher(
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+) -> User:
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if user.role != "teacher":
+        raise HTTPException(status_code=403, detail="Only teachers can access this resource")
+    return user
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_student_in_group(student_group: str, session_group: str) -> bool:
+    if not student_group or not session_group:
+        return False
+    sg = student_group.strip()
+    cg = session_group.strip()
+    if sg.lower() == cg.lower():
+        return True
+    try:
+        c = parse_group_components(sg)
+    except Exception:
+        return False
+    if "/" in sg:
+        return cg in (c["semi_group"], c["base_group"], c["year_code"])
+    else:
+        return (
+            cg == c["base_group"]
+            or cg == c["year_code"]
+            or cg.startswith(f"{c['base_group']}/")
+        )
+
+
+def _student_matches_session(student: User, session: ClassSession) -> bool:
+    if student.role != "student" or not student.group:
+        return False
+    if session.is_optional:
+        student_optionals = [opt.strip().lower() for opt in (student.optionals or [])]
+        if session.subject.strip().lower() not in student_optionals:
+            return False
+        if session.required_group == "optional":
+            return True
+        return _is_student_in_group(student.group, session.required_group)
+    else:
+        return _is_student_in_group(student.group, session.required_group)
+
+
+def _is_teacher_assigned_to_class(teacher: User, session: ClassSession) -> bool:
+    if not session.teacher_name or not teacher.name:
+        return False
+    sn = session.teacher_name.strip().lower()
+    tn = teacher.name.strip().lower()
+    if sn == tn:
+        return True
+    cleaned_s = re.sub(r"\b(prof|conf|lect|asist|dr|drd)\b\.?", "", sn, flags=re.IGNORECASE)
+    cleaned_t = re.sub(r"\b(prof|conf|lect|asist|dr|drd)\b\.?", "", tn, flags=re.IGNORECASE)
+    s_tokens = {tok.lower() for tok in re.findall(r"\w+", cleaned_s) if len(tok) > 1}
+    t_tokens = {tok.lower() for tok in re.findall(r"\w+", cleaned_t) if len(tok) > 1}
+    if not t_tokens or not s_tokens:
+        return False
+    return t_tokens.issubset(s_tokens) or s_tokens.issubset(t_tokens)
 
 
 def _group_filter_for(group: str):
@@ -282,3 +354,361 @@ def student_checkin(
     db.commit()
     db.refresh(record)
     return {"status": record.status, "distance_meters": round(distance_m, 2)}
+
+
+# ---------------------------------------------------------------------------
+# Teacher endpoints (Developer 3)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/teacher/classes", response_model=List[TeacherClassItem])
+def get_teacher_classes(
+    target_date: Optional[date] = Query(None, alias="date"),
+    days: Optional[int] = Query(None, ge=1, le=365),
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Return the list of classes assigned to the authenticated teacher."""
+    query = db.query(ClassSession).filter(ClassSession.teacher_name.isnot(None))
+
+    if target_date is not None or days is not None:
+        anchor = target_date or datetime.now(get_campus_timezone()).date()
+        window_start, window_end = campus_day_window_utc(
+            anchor, days=days if days is not None else 1
+        )
+        query = query.filter(
+            ClassSession.start_time >= window_start,
+            ClassSession.start_time < window_end,
+        )
+
+    all_candidate_sessions: List[ClassSession] = query.order_by(
+        ClassSession.start_time
+    ).all()
+
+    assigned_sessions = [
+        s for s in all_candidate_sessions
+        if _is_teacher_assigned_to_class(teacher, s)
+    ]
+
+    result: List[TeacherClassItem] = []
+    seen_course_keys = set()
+
+    for session in assigned_sessions:
+        start_time = ensure_utc(session.start_time)
+        end_time = ensure_utc(session.end_time)
+        room = session.room.strip() if session.room and session.room.strip() else None
+        class_type = (
+            session.class_type.strip()
+            if session.class_type and session.class_type.strip()
+            else None
+        )
+        is_course = bool(class_type and class_type.lower() in ("curs", "course", "lecture"))
+
+        if is_course:
+            course_key = (
+                session.subject.strip().lower(),
+                start_time,
+                end_time,
+                (room or "").lower(),
+            )
+            if course_key in seen_course_keys:
+                continue
+            seen_course_keys.add(course_key)
+
+            matching_sessions = [
+                s for s in assigned_sessions
+                if bool(s.class_type and s.class_type.strip().lower() in ("curs", "course", "lecture"))
+                and (
+                    s.subject.strip().lower(),
+                    ensure_utc(s.start_time),
+                    ensure_utc(s.end_time),
+                    (s.room or "").strip().lower(),
+                ) == course_key
+            ]
+
+            year_codes = sorted(
+                list(
+                    {
+                        resolve_year_specialization(s.required_group)
+                        for s in matching_sessions
+                        if s.required_group
+                    }
+                )
+            )
+            year_label = ", ".join(year_codes) if year_codes else session.required_group
+
+            result.append(
+                TeacherClassItem(
+                    class_id=session.id,
+                    id=session.id,
+                    subject=session.subject,
+                    group=year_label,
+                    required_group=year_label,
+                    time=f"{fmt_time(start_time)} - {fmt_time(end_time)}",
+                    building_name=session.building_name,
+                    room=room,
+                    class_type=class_type,
+                    is_optional=bool(session.is_optional),
+                    start_time=start_time,
+                    end_time=end_time,
+                )
+            )
+        else:
+            result.append(
+                TeacherClassItem(
+                    class_id=session.id,
+                    id=session.id,
+                    subject=session.subject,
+                    group=session.required_group,
+                    required_group=session.required_group,
+                    time=f"{fmt_time(start_time)} - {fmt_time(end_time)}",
+                    building_name=session.building_name,
+                    room=room,
+                    class_type=class_type,
+                    is_optional=bool(session.is_optional),
+                    start_time=start_time,
+                    end_time=end_time,
+                )
+            )
+    return result
+
+
+@app.get("/api/teacher/roster/{class_id}", response_model=List[RosterStudentItem])
+def get_teacher_roster(
+    class_id: str,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Return the roster of students enrolled in the specified class with real-time attendance status."""
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(
+            status_code=403, detail="You are not authorized to access this class roster"
+        )
+
+    is_course = bool(
+        session.class_type and session.class_type.strip().lower() in ("curs", "course", "lecture")
+    )
+    if is_course:
+        start_utc = ensure_utc(session.start_time)
+        room_norm = (session.room or "").strip().lower()
+        candidates = (
+            db.query(ClassSession)
+            .filter(
+                ClassSession.subject == session.subject,
+                ClassSession.start_time >= start_utc - timedelta(minutes=1),
+                ClassSession.start_time <= start_utc + timedelta(minutes=1),
+            )
+            .all()
+        )
+        sibling_sessions = [
+            s for s in candidates
+            if bool(s.class_type and s.class_type.strip().lower() in ("curs", "course", "lecture"))
+            and (s.room or "").strip().lower() == room_norm
+            and _is_teacher_assigned_to_class(teacher, s)
+        ]
+        if not sibling_sessions:
+            sibling_sessions = [session]
+    else:
+        sibling_sessions = [session]
+
+    lecture_session_ids = [s.id for s in sibling_sessions]
+    year_codes = {
+        resolve_year_specialization(s.required_group)
+        for s in sibling_sessions
+        if s.required_group
+    }
+
+    all_students: List[User] = (
+        db.query(User).filter(User.role == "student").all()
+    )
+
+    records: List[AttendanceRecord] = (
+        db.query(AttendanceRecord)
+        .filter(AttendanceRecord.class_session_id.in_(lecture_session_ids))
+        .all()
+    )
+    records_by_user: Dict[str, AttendanceRecord] = {}
+    for r in records:
+        existing = records_by_user.get(r.user_id)
+        if existing is None:
+            records_by_user[r.user_id] = r
+        else:
+            if r.override and not existing.override:
+                records_by_user[r.user_id] = r
+            elif (r.last_seen_at or datetime.min) > (existing.last_seen_at or datetime.min):
+                records_by_user[r.user_id] = r
+
+    def student_in_lecture(st: User) -> bool:
+        if st.role != "student" or not st.group:
+            return False
+        if is_course:
+            for s in sibling_sessions:
+                if _student_matches_session(st, s):
+                    return True
+            st_year = resolve_year_specialization(st.group)
+            if st_year in year_codes:
+                if session.is_optional:
+                    st_opts = [o.strip().lower() for o in (st.optionals or [])]
+                    return session.subject.strip().lower() in st_opts
+                return True
+            return False
+        else:
+            return _student_matches_session(st, session)
+
+    matching_students = [
+        s for s in all_students
+        if student_in_lecture(s) or s.id in records_by_user
+    ]
+    matching_students.sort(key=lambda s: (s.name or "", s.id))
+
+    now = datetime.now(timezone.utc)
+    result: List[RosterStudentItem] = []
+
+    for student in matching_students:
+        rec = records_by_user.get(student.id)
+        if rec is None:
+            result.append(
+                RosterStudentItem(
+                    id=student.id,
+                    student_id=student.id,
+                    user_id=student.id,
+                    name=student.name,
+                    group=student.group or "",
+                    status="Pending",
+                    override=False,
+                    last_seen_seconds_ago=None,
+                )
+            )
+        else:
+            override = bool(rec.override)
+            last_seen_seconds_ago: Optional[int] = None
+            if rec.last_seen_at is not None:
+                last_seen_utc = ensure_utc(rec.last_seen_at)
+                last_seen_seconds_ago = max(0, int((now - last_seen_utc).total_seconds()))
+
+            if override:
+                effective_status = rec.status or "Present"
+            else:
+                if rec.status == "Present":
+                    if last_seen_seconds_ago is not None and last_seen_seconds_ago > 120:
+                        effective_status = "Left Early"
+                    else:
+                        effective_status = "Present"
+                else:
+                    effective_status = rec.status or "Pending"
+
+            result.append(
+                RosterStudentItem(
+                    id=student.id,
+                    student_id=student.id,
+                    user_id=student.id,
+                    name=student.name,
+                    group=student.group or "",
+                    status=effective_status,
+                    override=override,
+                    last_seen_seconds_ago=last_seen_seconds_ago,
+                )
+            )
+
+    return result
+
+
+@app.post("/api/teacher/override")
+def teacher_override_attendance(
+    payload: TeacherOverridePayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Manually override a student's attendance status for a class session."""
+    target_student_id = payload.student_id or payload.user_id
+    if not target_student_id:
+        raise HTTPException(
+            status_code=422, detail="Missing student_id or user_id in payload"
+        )
+
+    student: Optional[User] = db.get(User, target_student_id)
+    if student is None:
+        raise HTTPException(
+            status_code=404, detail=f"Student '{target_student_id}' not found"
+        )
+    if student.role != "student":
+        raise HTTPException(status_code=400, detail="Target user is not a student")
+
+    session: Optional[ClassSession] = db.get(ClassSession, payload.class_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404, detail=f"ClassSession '{payload.class_id}' not found"
+        )
+
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(
+            status_code=403,
+            detail="You are not authorized to override attendance for this class",
+        )
+
+    override_status = payload.status or "Present"
+    if override_status not in ("Present", "Left Early", "Pending"):
+        raise HTTPException(
+            status_code=422, detail=f"Invalid status '{override_status}'"
+        )
+
+    is_course = bool(
+        session.class_type and session.class_type.strip().lower() in ("curs", "course", "lecture")
+    )
+    if is_course:
+        start_utc = ensure_utc(session.start_time)
+        room_norm = (session.room or "").strip().lower()
+        candidates = (
+            db.query(ClassSession)
+            .filter(
+                ClassSession.subject == session.subject,
+                ClassSession.start_time >= start_utc - timedelta(minutes=1),
+                ClassSession.start_time <= start_utc + timedelta(minutes=1),
+            )
+            .all()
+        )
+        sibling_sessions = [
+            s for s in candidates
+            if bool(s.class_type and s.class_type.strip().lower() in ("curs", "course", "lecture"))
+            and (s.room or "").strip().lower() == room_norm
+            and _is_teacher_assigned_to_class(teacher, s)
+        ]
+        lecture_session_ids = [s.id for s in sibling_sessions] if sibling_sessions else [session.id]
+    else:
+        lecture_session_ids = [session.id]
+
+    now = datetime.now(timezone.utc)
+    record: Optional[AttendanceRecord] = (
+        db.query(AttendanceRecord)
+        .filter(
+            AttendanceRecord.user_id == target_student_id,
+            AttendanceRecord.class_session_id.in_(lecture_session_ids),
+        )
+        .first()
+    )
+
+    if record is None:
+        record = AttendanceRecord(
+            id=str(uuid.uuid4()),
+            user_id=target_student_id,
+            class_session_id=payload.class_id,
+            status=override_status,
+            check_in_time=now,
+            last_seen_at=now,
+            override=True,
+        )
+        db.add(record)
+    else:
+        record.status = override_status
+        record.override = True
+        if record.check_in_time is None:
+            record.check_in_time = now
+        record.last_seen_at = now
+        db.add(record)
+
+    db.commit()
+    db.refresh(record)
+    return {"message": "Attendance overridden"}

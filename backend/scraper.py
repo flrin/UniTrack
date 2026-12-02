@@ -23,6 +23,7 @@ from utils import (
     parse_group_components,
     resolve_academic_year,
     resolve_semester,
+    resolve_year_specialization,
 )
 
 # Day mapping for Romanian schedule days (0 = Monday, ..., 4 = Friday)
@@ -525,13 +526,17 @@ def assemble_class_sessions(
                 day, hours, reference_monday=week_monday, academic_year=academic_year
             )
 
+            # If this is a course/lecture, normalize formatia to year code (e.g. IE3 instead of individual groups 931, 932)
+            is_curs = (item.get("class_type") or "").strip().lower() in ("curs", "course", "lecture")
+            normalized_formatia = resolve_year_specialization(formatia) if is_curs else formatia
+
             # Deduplicate identical occurrences (e.g. lectures for multiple subgroups in same room)
-            dedup_key = (subj, start_dt.isoformat(), room_code, formatia)
+            dedup_key = (subj, start_dt.isoformat(), room_code, normalized_formatia)
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
 
-            session_key = f"{subj}:{start_dt.isoformat()}:{formatia}:{room_code}"
+            session_key = f"{subj}:{start_dt.isoformat()}:{normalized_formatia}:{room_code}"
             session_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, session_key))
 
             sessions.append(
@@ -544,7 +549,7 @@ def assemble_class_sessions(
                     "target_lat": lat,
                     "target_lng": lng,
                     "radius_meters": 100.0,
-                    "required_group": formatia,
+                    "required_group": normalized_formatia,
                     "is_optional": is_opt,
                     "room": room_code,
                     "teacher_name": item.get("teacher"),

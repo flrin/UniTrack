@@ -232,14 +232,60 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
 
 ### 4. Teacher Schedule & Live Roster (Polled every 10s)
 
-* **Endpoint:** `GET /api/teacher/classes`
-* **Endpoint:** `GET /api/teacher/roster/{class_id}`
+* **Teacher Classes Endpoint:** `GET /api/teacher/classes` (optional query params `date=YYYY-MM-DD` and `days=1..365`)
+  * **Headers:** `Authorization: Bearer <token>`
+  * **Backend Logic:** Scoped to the authenticated teacher (`role == "teacher"`). Matches classes where `ClassSession.teacher_name` corresponds to the teacher's name (accounting for academic titles such as `Conf.`, `Prof.`, etc.).
+  * **Response (200 OK):**
+    ```json
+    [
+      {
+        "class_id": "uuid",
+        "id": "uuid",
+        "subject": "Interactiunea om-calculator",
+        "group": "933/1",
+        "required_group": "933/1",
+        "time": "10:00 AM - 12:00 PM",
+        "building_name": "Univ Dimitrie Cantemir, etaj 5",
+        "room": "DC508",
+        "class_type": "Laborator",
+        "is_optional": false,
+        "start_time": "2026-10-30T08:00:00Z",
+        "end_time": "2026-10-30T10:00:00Z"
+      }
+    ]
+    ```
+
+* **Live Roster Endpoint:** `GET /api/teacher/roster/{class_id}`
+  * **Headers:** `Authorization: Bearer <token>`
+  * **Backend Logic:** Scoped to the assigned teacher of the class session. Selects all students matching the class session (based on semi-group, base group, year code, or elective selections) and left-joins attendance records. Calculates `last_seen_seconds_ago` relative to current server time in UTC.
+  * **Status Rules:**
+    * Students without an attendance record return `"Pending"`.
+    * If `override == true`: preserves the overridden status (e.g. `"Present"`) regardless of heartbeat staleness.
+    * If `override == false`: records older than 120 seconds (`last_seen_seconds_ago > 120`) are reported as `"Left Early"`; records active within 120 seconds remain `"Present"`.
+  * **Response (200 OK):**
+    ```json
+    [
+      {
+        "id": "uuid",
+        "student_id": "uuid",
+        "user_id": "uuid",
+        "name": "John Doe",
+        "group": "933/1",
+        "status": "Present",
+        "override": false,
+        "last_seen_seconds_ago": 15
+      }
+    ]
+    ```
 
 ### 5. Teacher Attendance Override
 
 * **Endpoint:** `POST /api/teacher/override`
-* **Payload:** `{"class_id": "uuid", "user_id": "uuid"}`
-* **Backend Logic:** Allows a teacher to manually mark a student as present for a specific class. The backend must set the student's `AttendanceRecord.status` to `"Present"` and set the record's `override` flag to `true` for that class. This is a teacher-confirmed override and should not be silently replaced by later GPS heartbeat updates while the override is active.
+* **Headers:** `Authorization: Bearer <token>`
+* **Payload:** `{"class_id": "uuid", "student_id": "uuid", "status": "Present"}` (also accepts `user_id` as an alias for `student_id`; `status` defaults to `"Present"`)
+* **Backend Logic:** Allows a teacher to manually mark or override a student's attendance status (`"Present"`, `"Left Early"`, or `"Pending"`) for a specific class assigned to them. Upserts the student's `AttendanceRecord`, sets `status` to the chosen value, and sets `override = true`. This is a teacher-confirmed override:
+  * Subsequent 60-second GPS heartbeats (`POST /api/student/checkin`) will **not** alter the status while `override` is active.
+  * Live roster polling (`GET /api/teacher/roster/{class_id}`) will **not** reclassify the status as stale (`Left Early`).
 * **Response (200 OK):** `{"message": "Attendance overridden"}`
 
 ### 6. Ingestion & Schedule Management

@@ -122,6 +122,28 @@ def parse_group_components(group: str) -> Dict[str, object]:
     }
 
 
+def resolve_year_specialization(group_str: str) -> str:
+    """
+    Resolve year/specialization code (e.g. 'IE2', 'IE3', 'I3') from a group string or year code.
+    If the string is already a year code (e.g. 'IE2'), returns it directly.
+    """
+    import re
+
+    cleaned = (group_str or "").strip()
+    if not cleaned:
+        return ""
+    if re.match(r"^[A-Za-z]+\d+$", cleaned):
+        return cleaned
+    try:
+        c = parse_group_components(cleaned)
+        yc = c.get("year_code")
+        if yc:
+            return str(yc)
+    except Exception:
+        pass
+    return cleaned
+
+
 def build_orar_base_url(
     academic_year: Optional[int] = None,
     semester: Optional[int] = None,

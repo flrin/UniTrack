@@ -1,10 +1,98 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
-import { teacherClasses } from '../mocks/teacherClasses'
+import StudentRoster from '../components/StudentRoster'
+import { useRosterPolling } from '../hooks/useRosterPolling'
+import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClient'
+import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
+import type { TeacherClass } from '../types/teacher'
+import { findCurrentClass } from '../utils/scheduleTime'
 
-export default function TeacherPage({ onLogout }: { onLogout: () => void }) {
-  const [selectedId, setSelectedId] = useState(teacherClasses[0].id)
-  const selected = teacherClasses.find((item) => item.id === selectedId)
+interface Props {
+  onLogout: () => void
+  onSwitchToStudent?: () => void
+}
+
+function findInitialClassId(items: TeacherClass[]): string {
+  const current = findCurrentClass(items)
+  return current ? current.id : items[0]?.id || ''
+}
+
+export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
+  const [classes, setClasses] = useState<TeacherClass[]>([])
+  const [selectedId, setSelectedId] = useState<string>('')
+  const [isLoading, setIsLoading] = useState<boolean>(true)
+  const [error, setError] = useState<string | null>(null)
+  const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken() ?? '')
+  const [fetchTrigger, setFetchTrigger] = useState<number>(0)
+
+  useEffect(() => {
+    let active = true
+
+    async function load() {
+      try {
+        setIsLoading(true)
+        setError(null)
+        const loadedClasses = await getTeacherClasses()
+        if (!active) return
+        setClasses(loadedClasses)
+        if (loadedClasses.length > 0) {
+          setSelectedId((prev) =>
+            prev && loadedClasses.some((c) => c.id === prev)
+              ? prev
+              : findInitialClassId(loadedClasses),
+          )
+        }
+      } catch (err) {
+        if (!active) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (active) {
+          setIsLoading(false)
+        }
+      }
+    }
+
+    load()
+
+    return () => {
+      active = false
+    }
+  }, [fetchTrigger])
+
+  const selected = classes.find((item) => item.id === selectedId)
+  const students = useRosterPolling(selected ? selected.id : null)
+
+  const handleOverride = async (studentId: string) => {
+    if (!selected) return
+    try {
+      await overrideAttendance(selected.id, studentId)
+      await students.refresh()
+    } catch (err) {
+      console.error('Failed to override attendance:', err)
+    }
+  }
+
+  const handleLogout = () => {
+    clearAuthToken()
+    onLogout()
+  }
+
+  const handleConnectTeacher = (tokenToUse: string) => {
+    const trimmed = tokenToUse.trim()
+    if (!trimmed) return
+    saveAuthToken(trimmed)
+    setTokenInput(trimmed)
+    setFetchTrigger((prev) => prev + 1)
+  }
+
+  const isCourse =
+    selected?.class_type?.toLowerCase() === 'curs' ||
+    selected?.class_type?.toLowerCase() === 'course' ||
+    selected?.class_type?.toLowerCase() === 'lecture'
+  const selectedGroupLabel =
+    selected && (isCourse || /^[A-Za-z]+\d+$/i.test(selected.group.trim()))
+      ? selected.group
+      : selected ? `Group ${selected.group}` : ''
 
   return (
     <main className="dashboard-page">
@@ -14,20 +102,89 @@ export default function TeacherPage({ onLogout }: { onLogout: () => void }) {
           <h1>Today's classes</h1>
           <p>Select the class you are teaching now.</p>
         </div>
-        <button className="secondary-button" onClick={onLogout} type="button">
-          Logout
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {onSwitchToStudent && (
+            <button className="secondary-button" onClick={onSwitchToStudent} type="button">
+              ← Student View
+            </button>
+          )}
+          <button className="secondary-button" onClick={handleLogout} type="button">
+            Logout
+          </button>
+        </div>
       </header>
+
+      {(!getAuthToken() || error) && (
+        <section className="dashboard-card" style={{ marginBottom: 24 }}>
+          <h2>Teacher Authentication</h2>
+          <p className="intro">
+            Enter your Teacher UUID token to load your classes and view the live student roster.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              handleConnectTeacher(tokenInput)
+            }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}
+          >
+            <input
+              type="text"
+              placeholder="Enter your teacher ID token"
+              value={tokenInput}
+              onChange={(e) => {
+                setTokenInput(e.target.value)
+                if (error) setError(null)
+              }}
+              style={{
+                padding: '10px 14px',
+                borderRadius: 8,
+                border: '1px solid #cbd5e1',
+                fontSize: 14,
+              }}
+            />
+            <button
+              type="submit"
+              disabled={!tokenInput.trim()}
+              style={{
+                background: tokenInput.trim() ? '#0ea5e9' : '#94a3b8',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 8,
+                padding: '10px 16px',
+                fontWeight: 600,
+                cursor: tokenInput.trim() ? 'pointer' : 'not-allowed',
+                alignSelf: 'flex-start',
+              }}
+            >
+              Connect as Teacher
+            </button>
+          </form>
+        </section>
+      )}
+
       <section className="dashboard-card">
         <h2>Schedule</h2>
-        <ClassSelector classes={teacherClasses} selectedId={selectedId} onSelect={setSelectedId} />
+        {isLoading && <p className="intro">Loading classes...</p>}
+        {error && (
+          <p className="intro" style={{ color: '#be123c' }}>
+            {error}
+          </p>
+        )}
+        {!isLoading && !error && classes.length === 0 && (
+          <p className="intro">No classes scheduled for today.</p>
+        )}
+        {!isLoading && !error && classes.length > 0 && (
+          <ClassSelector classes={classes} selectedId={selectedId} onSelect={setSelectedId} />
+        )}
       </section>
+
       {selected && (
         <section className="dashboard-card" style={{ marginTop: 24 }}>
           <h2>{selected.subject}</h2>
           <p className="intro">
-            {selected.time} · Group {selected.group}
+            {selected.time} · {selectedGroupLabel}
           </p>
+          <StudentRoster students={students} onOverride={handleOverride} />
         </section>
       )}
     </main>

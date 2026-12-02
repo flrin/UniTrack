@@ -68,3 +68,36 @@ class AttendanceRecordSchema(BaseModel):
     check_in_time: Optional[datetime] = None
     last_seen_at: Optional[datetime] = None
     override: bool = False
+
+
+class TeacherClassItem(BaseModel):
+    class_id: str
+    id: str
+    subject: str
+    group: str
+    required_group: str
+    time: str
+    building_name: str
+    room: Optional[str] = None
+    class_type: Optional[str] = None
+    is_optional: bool = False
+    start_time: datetime
+    end_time: datetime
+
+
+class RosterStudentItem(BaseModel):
+    id: str
+    student_id: str
+    user_id: str
+    name: str
+    group: str
+    status: str
+    override: bool = False
+    last_seen_seconds_ago: Optional[int] = None
+
+
+class TeacherOverridePayload(BaseModel):
+    class_id: str
+    student_id: Optional[str] = None
+    user_id: Optional[str] = None
+    status: Optional[str] = "Present"
