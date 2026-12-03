@@ -3,6 +3,8 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from qa import normalize_body
+
 
 TEAMS_CLASS_TYPES = {"curs": "Curs", "laborator": "Laborator", "seminar": "Seminar"}
 
@@ -795,3 +797,49 @@ class PollResultRow(BaseModel):
 class PollResultsResponse(BaseModel):
     poll: PollItem
     responses: List[PollResultRow]
+
+
+class QACreatePayload(BaseModel):
+    body: str = Field(..., max_length=2000)  # a hard ceiling before stripping; normalize_body enforces 3 to 500
+
+    @field_validator("body")
+    @classmethod
+    def _check_body(cls, value: str) -> str:
+        return normalize_body(value)
+
+
+class QAModerationPayload(BaseModel):
+    """Teacher moderation. Only the fields present in the request change; `teacher_reply: null` clears the reply."""
+
+    is_answered: Optional[bool] = None
+    teacher_reply: Optional[str] = Field(None, max_length=500)
+    is_pinned: Optional[bool] = None
+    is_hidden: Optional[bool] = None
+
+    @field_validator("teacher_reply")
+    @classmethod
+    def _strip_reply(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class QAQuestionItem(BaseModel):
+    """A question as any viewer may see it. It carries no author field, by design."""
+
+    id: str
+    class_session_id: str
+    subject: str
+    body: str
+    upvote_count: int
+    is_answered: bool
+    teacher_reply: Optional[str] = None
+    is_pinned: bool
+    is_hidden: bool
+    created_at: datetime
+    has_upvoted: bool = False  # for the viewer only; never tells who else voted
+
+
+class QAArchiveDay(BaseModel):
+    session_date: str  # YYYY-MM-DD, the day the questions were asked
+    questions: List[QAQuestionItem]
