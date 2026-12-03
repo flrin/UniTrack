@@ -1,9 +1,11 @@
 import { useNow } from '../hooks/useNow'
 import type { AttendanceStatus } from '../types/roster'
 import type { ScheduleItem } from '../types/student'
+import { scheduleBadges } from '../utils/broadcasts'
 import { getClassPhase, getTodaysClasses } from '../utils/classTime'
 import type { ClassPhase } from '../utils/classTime'
 import TeamsChannelBadge from './TeamsChannelBadge'
+import './Broadcasts.css'
 import './ScheduleList.css'
 
 type AttendanceLabel = AttendanceStatus | 'Missed'
@@ -41,6 +43,7 @@ function getAttendanceLabel(phase: ClassPhase, status: AttendanceStatus): Attend
 /**
  * Today's classes. There is deliberately no check-in or start control: each
  * class's phase follows the clock and attendance is reported by the heartbeat.
+ * Broadcast effects (moved room, delayed start, cancellation) show as badges.
  */
 export default function ScheduleList({ items }: { items: readonly ScheduleItem[] }) {
   const now = useNow()
@@ -59,6 +62,7 @@ export default function ScheduleList({ items }: { items: readonly ScheduleItem[]
         const attendance = getAttendanceLabel(phase, item.status)
         const room = item.room?.trim()
         const classTypeLabel = formatClassTypeLabel(item.class_type)
+        const badges = scheduleBadges(item)
 
         return (
           <li className={`schedule-item ${PHASE_CLASS[phase]}`} key={item.class_id}>
@@ -74,19 +78,30 @@ export default function ScheduleList({ items }: { items: readonly ScheduleItem[]
                 {room && <span className="schedule-room">Room {room} · </span>}
                 {item.building_name}
               </div>
+              {badges.length > 0 && (
+                <div className="broadcast-badges">
+                  {badges.map((badge) => (
+                    <span className={`broadcast-badge broadcast-badge--${badge.tone}`} key={badge.key}>
+                      {badge.label}
+                    </span>
+                  ))}
+                </div>
+              )}
               {item.teams && <TeamsChannelBadge teams={item.teams} />}
             </div>
-            <div className="schedule-statuses">
-              <span className={`status-badge ${PHASE_CLASS[phase]}`}>
-                {phase === 'Tracking Active' && (
-                  <span aria-hidden="true" className="status-dot" />
-                )}
-                {phase}
-              </span>
-              <span className={`status-badge ${ATTENDANCE_CLASS[attendance]}`}>
-                {attendance}
-              </span>
-            </div>
+            {!item.is_cancelled && (
+              <div className="schedule-statuses">
+                <span className={`status-badge ${PHASE_CLASS[phase]}`}>
+                  {phase === 'Tracking Active' && (
+                    <span aria-hidden="true" className="status-dot" />
+                  )}
+                  {phase}
+                </span>
+                <span className={`status-badge ${ATTENDANCE_CLASS[attendance]}`}>
+                  {attendance}
+                </span>
+              </div>
+            )}
           </li>
         )
       })}

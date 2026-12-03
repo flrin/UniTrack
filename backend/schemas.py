@@ -120,6 +120,67 @@ class CheckInPayload(BaseModel):
     user_lng: float
 
 
+BroadcastCategory = Literal["general", "room_change", "delayed_start", "cancelled"]
+
+
+class BroadcastCreatePayload(BaseModel):
+    """Teacher broadcast. Schedule overrides apply only with `apply_schedule_override=True`."""
+
+    class_id: str = Field(min_length=1)
+    category: BroadcastCategory = "general"
+    message: str = Field(min_length=1, max_length=500)
+    apply_schedule_override: bool = False
+    new_room: Optional[str] = Field(default=None, max_length=32)
+    delay_minutes: Optional[int] = Field(default=None, ge=1, le=240)
+
+    @field_validator("message")
+    @classmethod
+    def _strip_message(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("message must not be blank")
+        return stripped
+
+    @field_validator("new_room")
+    @classmethod
+    def _strip_room(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() or None if value is not None else None
+
+    @model_validator(mode="after")
+    def _check_override(self):
+        if not self.apply_schedule_override:
+            return self
+        if self.category == "general":
+            raise ValueError("general notices cannot change the schedule")
+        if self.category == "room_change" and not self.new_room:
+            raise ValueError("new_room is required for a room change")
+        if self.category == "delayed_start" and self.delay_minutes is None:
+            raise ValueError("delay_minutes is required for a delayed start")
+        if self.category == "cancelled" and (self.new_room or self.delay_minutes):
+            raise ValueError("a cancellation takes no room or delay")
+        return self
+
+
+class BroadcastItem(BaseModel):
+    id: str
+    class_session_id: str
+    subject: Optional[str] = None
+    category: BroadcastCategory
+    message: str
+    apply_schedule_override: bool
+    original_room: Optional[str] = None
+    new_room: Optional[str] = None
+    delay_minutes: Optional[int] = None
+    is_cancelled: bool = False
+    created_at: datetime
+    teams: Optional[TeamsChannelSummary] = None
+
+
+class BroadcastDeleteResult(BaseModel):
+    id: str
+    reverted: bool
+
+
 class StudentScheduleItem(BaseModel):
     class_id: str
     subject: str
@@ -133,6 +194,12 @@ class StudentScheduleItem(BaseModel):
     end_time: datetime
     status: str = "Pending"
     teams: Optional[TeamsChannelSummary] = None
+    effective_start_time: Optional[datetime] = None
+    effective_end_time: Optional[datetime] = None
+    delay_minutes: int = 0
+    is_cancelled: bool = False
+    latest_broadcast: Optional[BroadcastItem] = None
+    scheduled_room: Optional[str] = None  # room from the timetable scrape, before any override
 
 
 class ClassSessionSchema(BaseModel):
@@ -190,6 +257,12 @@ class TeacherClassItem(BaseModel):
     start_time: datetime
     end_time: datetime
     teams: Optional[TeamsChannelSummary] = None
+    effective_start_time: Optional[datetime] = None
+    effective_end_time: Optional[datetime] = None
+    delay_minutes: int = 0
+    is_cancelled: bool = False
+    latest_broadcast: Optional[BroadcastItem] = None
+    scheduled_room: Optional[str] = None  # room from the timetable scrape, before any override
 
 
 class RosterStudentItem(BaseModel):

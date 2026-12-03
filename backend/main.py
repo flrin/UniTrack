@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Header, Query
+from fastapi import Depends, FastAPI, HTTPException, Header, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -17,10 +17,39 @@ from sqlalchemy.orm import Session
 
 from commute import build_commute_legs
 from database import Base, SessionLocal, engine, get_db
-from models import AttendanceRecord, Classroom, ClassSession, FacultyAnnouncement, TeamsChannel, User, UserAnnouncementRead
+from models import (
+    AttendanceRecord,
+    Classroom,
+    ClassSession,
+    FacultyAnnouncement,
+    SessionBroadcast,
+    TeamsChannel,
+    User,
+    UserAnnouncementRead,
+)
+from broadcasts import (
+    BROADCAST_HISTORY_DAYS,
+    apply_overrides_to_busy_slots,
+    effective_signature,
+    effective_state,
+    effective_times,
+)
+from session_groups import canonical_session_id, get_sibling_session_ids
+from ws_manager import (
+    FORBIDDEN_CODE,
+    UNAUTHORIZED_CODE,
+    answer_control_frames,
+    make_envelope,
+    read_auth_token,
+    reject,
+    ws_manager,
+)
 from room_availability import compute_availability, format_minute_of_day, load_busy_slots
 from schemas import (
     AnnouncementItem,
+    BroadcastCreatePayload,
+    BroadcastDeleteResult,
+    BroadcastItem,
     CheckInPayload,
     ClassroomItem,
     CommuteLegItem,
@@ -426,7 +455,8 @@ def get_student_schedule(
         )
         start_time = ensure_utc(session.start_time)
         end_time = ensure_utc(session.end_time)
-        room = session.room.strip() if session.room and session.room.strip() else None
+        state = effective_state(db, session)
+        effective_start, effective_end = effective_times(session, state)
         class_type = (
             session.class_type.strip()
             if session.class_type and session.class_type.strip()
@@ -437,14 +467,20 @@ def get_student_schedule(
                 class_id=session.id,
                 subject=session.subject,
                 time=f"{fmt_time(start_time)} - {fmt_time(end_time)}",
-                building_name=session.building_name,
-                room=room,
+                building_name=state.building_name,
+                room=state.room,
+                scheduled_room=(session.room or "").strip() or None,
                 class_type=class_type,
-                target_lat=session.target_lat,
-                target_lng=session.target_lng,
+                target_lat=state.target_lat,
+                target_lng=state.target_lng,
                 start_time=start_time,
                 end_time=end_time,
                 status=record.status if record else "Pending",
+                effective_start_time=effective_start,
+                effective_end_time=effective_end,
+                delay_minutes=state.delay_minutes,
+                is_cancelled=state.is_cancelled,
+                latest_broadcast=_broadcast_item(db, state.latest_broadcast, session),
             )
         )
 
@@ -469,11 +505,15 @@ def student_checkin(
     if session is None:
         raise HTTPException(status_code=404, detail=f"ClassSession '{payload.class_id}' not found")
 
+    state = effective_state(db, session)
+    if state.is_cancelled:
+        raise HTTPException(status_code=409, detail="This class has been cancelled")
+
     distance_m = calculate_distance(
         payload.user_lat, payload.user_lng,
-        session.target_lat, session.target_lng,
+        state.target_lat, state.target_lng,
     )
-    new_status = "Present" if distance_m <= session.radius_meters else "Left Early"
+    new_status = "Present" if distance_m <= (session.radius_meters or 100.0) else "Left Early"
     now = datetime.now(tz=timezone.utc)
 
     record: Optional[AttendanceRecord] = (
@@ -624,9 +664,18 @@ def get_teacher_classes(
     session_by_id = {s.id: s for s in assigned_sessions}
     teams_cache: Dict[str, List[TeamsChannel]] = {}
     for item in result:
-        item.teams = _teams_summary(
-            _resolve_teams_for_session(db, session_by_id[item.class_id], teams_cache)
-        )
+        session = session_by_id[item.class_id]
+        item.teams = _teams_summary(_resolve_teams_for_session(db, session, teams_cache))
+        state = effective_state(db, session)
+        effective_start, effective_end = effective_times(session, state)
+        item.room = state.room
+        item.scheduled_room = (session.room or "").strip() or None
+        item.building_name = state.building_name
+        item.effective_start_time = effective_start
+        item.effective_end_time = effective_end
+        item.delay_minutes = state.delay_minutes
+        item.is_cancelled = state.is_cancelled
+        item.latest_broadcast = _broadcast_item(db, state.latest_broadcast, session)
     return result
 
 
@@ -1041,6 +1090,7 @@ def list_free_rooms(
     academic_year = resolve_academic_year(None, today=day)
     now_minute = moment.hour * 60 + moment.minute
     busy_by_room = load_busy_slots(db, academic_year, semester, moment.weekday(), teaching_week)
+    busy_by_room = apply_overrides_to_busy_slots(db, busy_by_room, day)
 
     query = db.query(Classroom).filter(Classroom.is_excluded.is_(False))
     if building:
@@ -1313,3 +1363,254 @@ def trigger_faculty_news_refresh(
     except NewsSourceError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return NewsRefreshResult(**result)
+
+
+# ---------------------------------------------------------------------------
+# Instant teacher broadcasts & WebSocket hub (feature 05)
+# ---------------------------------------------------------------------------
+
+def _broadcast_item(
+    db: Session,
+    broadcast: Optional[SessionBroadcast],
+    session: ClassSession,
+) -> Optional[BroadcastItem]:
+    if broadcast is None:
+        return None
+    return BroadcastItem(
+        id=broadcast.id,
+        class_session_id=broadcast.class_session_id,
+        subject=session.subject,
+        category=broadcast.category,
+        message=broadcast.message,
+        apply_schedule_override=bool(broadcast.apply_schedule_override),
+        original_room=broadcast.original_room,
+        new_room=broadcast.new_room,
+        delay_minutes=broadcast.delay_minutes,
+        is_cancelled=bool(broadcast.is_cancelled),
+        created_at=ensure_utc(broadcast.created_at),
+    )
+
+
+def _broadcast_event_payload(item: BroadcastItem) -> dict:
+    return item.model_dump(mode="json", exclude={"teams"})
+
+
+def _require_assigned_session(db: Session, teacher: User, class_id: str) -> ClassSession:
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You are not assigned to this class")
+    return session
+
+
+def _enrolled_student_ids(db: Session, sessions: List[ClassSession]) -> List[str]:
+    students = db.query(User).filter(User.role == "student", User.group.isnot(None)).all()
+    return [
+        student.id
+        for student in students
+        if any(_student_matches_session(student, session) for session in sessions)
+    ]
+
+
+@app.post("/api/teacher/broadcasts", response_model=BroadcastItem, status_code=201)
+def create_teacher_broadcast(
+    payload: BroadcastCreatePayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Saves a broadcast, applies its schedule override, and pushes it to the class and its students."""
+    session = _require_assigned_session(db, teacher, payload.class_id)
+    sibling_ids = get_sibling_session_ids(db, session)
+    canonical = min(sibling_ids)
+    siblings = db.query(ClassSession).filter(ClassSession.id.in_(sibling_ids)).all()
+    before = effective_state(db, session, sibling_ids)
+
+    apply = payload.apply_schedule_override
+    if apply and payload.category == "room_change" and db.get(Classroom, payload.new_room) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown room '{payload.new_room}'")
+
+    broadcast = SessionBroadcast(
+        class_session_id=canonical,
+        teacher_id=teacher.id,
+        category=payload.category,
+        message=payload.message,
+        apply_schedule_override=apply,
+        original_room=before.room,
+        new_room=payload.new_room if apply and payload.category == "room_change" else None,
+        delay_minutes=payload.delay_minutes if apply and payload.category == "delayed_start" else None,
+        is_cancelled=apply and payload.category == "cancelled",
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(broadcast)
+    db.commit()
+    db.refresh(broadcast)
+
+    item = _broadcast_item(db, broadcast, session)
+    ws_manager.publish_threadsafe(
+        make_envelope("broadcast.created", canonical, _broadcast_event_payload(item)),
+        user_ids=_enrolled_student_ids(db, siblings),
+        class_ids=sibling_ids,
+    )
+    return item
+
+
+@app.get("/api/teacher/broadcasts/{class_id}", response_model=List[BroadcastItem])
+def list_teacher_broadcasts(
+    class_id: str,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Active broadcasts for a class and its lecture siblings, newest first."""
+    session = _require_assigned_session(db, teacher, class_id)
+    sibling_ids = get_sibling_session_ids(db, session)
+    rows = (
+        db.query(SessionBroadcast)
+        .filter(
+            SessionBroadcast.class_session_id.in_(sibling_ids),
+            SessionBroadcast.is_deleted.is_(False),
+        )
+        .order_by(SessionBroadcast.created_at.desc(), SessionBroadcast.id.desc())
+        .all()
+    )
+    return [_broadcast_item(db, row, session) for row in rows]
+
+
+@app.get("/api/student/broadcasts", response_model=List[BroadcastItem])
+def list_student_broadcasts(
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Broadcasts from the last 7 days for every class in the student's schedule."""
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if not user.group:
+        return []
+
+    sessions: List[ClassSession] = _student_sessions_query(db, user).all()
+    class_ids: Set[str] = set()
+    for session in sessions:
+        class_ids.update(get_sibling_session_ids(db, session))
+    if not class_ids:
+        return []
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=BROADCAST_HISTORY_DAYS)
+    rows = (
+        db.query(SessionBroadcast)
+        .filter(
+            SessionBroadcast.class_session_id.in_(sorted(class_ids)),
+            SessionBroadcast.is_deleted.is_(False),
+        )
+        .order_by(SessionBroadcast.created_at.desc(), SessionBroadcast.id.desc())
+        .all()
+    )
+
+    teams_cache: Dict[str, List[TeamsChannel]] = {}
+    items: List[BroadcastItem] = []
+    for row in rows:
+        if ensure_utc(row.created_at) < cutoff:
+            continue
+        session = db.get(ClassSession, row.class_session_id)
+        if session is None:
+            continue
+        item = _broadcast_item(db, row, session)
+        item.teams = _teams_summary(_resolve_teams_for_session(db, session, teams_cache))
+        items.append(item)
+    return items
+
+
+@app.delete("/api/teacher/broadcasts/{broadcast_id}", response_model=BroadcastDeleteResult)
+def delete_teacher_broadcast(
+    broadcast_id: str,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Soft-deletes a broadcast. `reverted` says whether the effective schedule changed."""
+    broadcast: Optional[SessionBroadcast] = db.get(SessionBroadcast, broadcast_id)
+    if broadcast is None or broadcast.is_deleted:
+        raise HTTPException(status_code=404, detail="Broadcast not found")
+    session: Optional[ClassSession] = db.get(ClassSession, broadcast.class_session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="ClassSession not found")
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You are not assigned to this class")
+
+    sibling_ids = get_sibling_session_ids(db, session)
+    before = effective_signature(effective_state(db, session, sibling_ids))
+    broadcast.is_deleted = True
+    db.add(broadcast)
+    db.commit()
+    after = effective_signature(effective_state(db, session, sibling_ids))
+    reverted = before != after
+
+    canonical = min(sibling_ids)
+    siblings = db.query(ClassSession).filter(ClassSession.id.in_(sibling_ids)).all()
+    ws_manager.publish_threadsafe(
+        make_envelope(
+            "broadcast.deleted",
+            canonical,
+            {"id": broadcast.id, "class_session_id": canonical, "reverted": reverted},
+        ),
+        user_ids=_enrolled_student_ids(db, siblings),
+        class_ids=sibling_ids,
+    )
+    return BroadcastDeleteResult(id=broadcast.id, reverted=reverted)
+
+
+# WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.
+# Close codes: 4001 unauthorized, 4003 not allowed to subscribe to this class.
+
+@app.websocket("/ws/user")
+async def ws_user(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    token = await read_auth_token(websocket, token)
+    user: Optional[User] = db.get(User, token) if token else None
+    db.close()  # release the connection now; the socket can stay open for hours
+    if user is None:
+        await reject(websocket, UNAUTHORIZED_CODE)
+        return
+
+    ws_manager.register_user(user.id, websocket)
+    try:
+        await answer_control_frames(websocket)
+    finally:
+        ws_manager.unregister(websocket)
+
+
+@app.websocket("/ws/session/{class_id}")
+async def ws_session(
+    websocket: WebSocket,
+    class_id: str,
+    token: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    token = await read_auth_token(websocket, token)
+    user: Optional[User] = db.get(User, token) if token else None
+    if user is None:
+        db.close()
+        await reject(websocket, UNAUTHORIZED_CODE)
+        return
+
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        allowed = False
+    elif user.role == "teacher":
+        allowed = _is_teacher_assigned_to_class(user, session)
+    else:
+        allowed = _student_matches_session(user, session)
+    canonical = canonical_session_id(db, session) if allowed and session is not None else None
+    db.close()
+
+    if canonical is None:
+        await reject(websocket, FORBIDDEN_CODE, "Forbidden")
+        return
+
+    ws_manager.register_session(canonical, websocket)
+    try:
+        await answer_control_frames(websocket)
+    finally:
+        ws_manager.unregister(websocket)
