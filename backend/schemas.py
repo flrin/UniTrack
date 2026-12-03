@@ -7,6 +7,29 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 TEAMS_CLASS_TYPES = {"curs": "Curs", "laborator": "Laborator", "seminar": "Seminar"}
 
 
+class ClassroomItem(BaseModel):
+    room_code: str
+    building_name: str
+    building_group: str
+    target_lat: float
+    target_lng: float
+
+
+class FreeRoomItem(BaseModel):
+    room_code: str
+    building_name: str
+    building_group: str
+    target_lat: float
+    target_lng: float
+    status: str  # "free_now" | "free_soon"
+    status_label: str
+    free_until_time: Optional[str] = None  # "14:00"
+    free_for_minutes: Optional[int] = None
+    free_in_minutes: Optional[int] = None
+    distance_meters: Optional[float] = None
+    next_class_subject: Optional[str] = None
+
+
 class TeamsChannelSummary(BaseModel):
     id: str
     subject: str

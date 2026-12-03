@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 import math
 import os
+import urllib.parse
 from typing import Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -253,3 +254,60 @@ def calculate_distance(
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
     return R * c
+
+
+BUILDING_GROUPS: Tuple[str, ...] = (
+    "FSEGA",
+    "Dimitrie Cantemir",
+    "Mathematica",
+    "Cladirea Centrala",
+    "Ploiesti",
+    "NTT Data",
+    "Litere",
+    "Other",
+)
+
+ROOM_FILENAME_STYLES: Tuple[str, ...] = ("percent", "underscore")
+
+
+def build_room_timetable_url(
+    room_code: str,
+    style: str = "percent",
+    academic_year: Optional[int] = None,
+    semester: Optional[int] = None,
+    today: Optional[date] = None,
+) -> str:
+    """
+    Build UBB's per-room timetable URL (`.../sali/{room}.html`).
+    Codes containing "/" (e.g. "2/I") are tried as `%2F` ("percent") first and as
+    `_` ("underscore") as the fallback; see `scraper.scrape_room_timetable`.
+    """
+    code = room_code.strip()
+    if style == "percent":
+        filename = urllib.parse.quote(code, safe="")
+    elif style == "underscore":
+        filename = code.replace("/", "_")
+    else:
+        raise ValueError(f"Unknown room filename style: {style}")
+    base = build_orar_base_url(academic_year=academic_year, semester=semester, today=today)
+    return f"{base}/sali/{filename}.html"
+
+
+def classify_building_group(location_str: str) -> str:
+    """Map a legenda location string onto one of the `BUILDING_GROUPS` filter pills."""
+    loc = (location_str or "").lower()
+    if "ploiesti" in loc:
+        return "Ploiesti"
+    if "cantemir" in loc:
+        return "Dimitrie Cantemir"
+    if "fsega" in loc or "iot" in loc:
+        return "FSEGA"
+    if "mathematica" in loc:
+        return "Mathematica"
+    if any(key in loc for key in ("ntt", "constanta", "socrate", "saturn", "platon")):
+        return "NTT Data"
+    if any(key in loc for key in ("litere", "horea", "balzac", "cosbuc", "shakespeare")):
+        return "Litere"
+    if "central" in loc or "kogalniceanu" in loc:
+        return "Cladirea Centrala"
+    return "Other"
