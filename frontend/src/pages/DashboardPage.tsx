@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import AppHeader from '../components/AppHeader'
 import BroadcastFeed from '../components/BroadcastFeed'
+import ClassDetailDrawer from '../components/ClassDetailDrawer'
 import CommuteAlertCard from '../components/CommuteAlertCard'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import LocationOverridePanel from '../components/LocationOverridePanel'
 import MapView from '../components/MapView'
 import NotificationPermissionBar from '../components/NotificationPermissionBar'
+import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import ScheduleList from '../components/ScheduleList'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
@@ -21,6 +23,7 @@ import type { BroadcastItem, RealtimeEnvelope } from '../types/broadcast'
 import type { ScheduleItem, StudentConfig } from '../types/student'
 import { getActiveClasses, getRelevantClass } from '../utils/classTime'
 import { broadcastTitle } from '../utils/broadcasts'
+import { uniqueSubjects } from '../utils/resources'
 import {
   buildBuildingPresets,
   findMatchingBuildingPreset,
@@ -43,6 +46,7 @@ export default function DashboardPage({
   const [broadcasts, setBroadcasts] = useState<BroadcastItem[]>([])
   const [refreshKey, setRefreshKey] = useState(0)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const [detailsItem, setDetailsItem] = useState<ScheduleItem | null>(null)
   const [overrideState, setOverrideState] = useState<LocationOverrideState>({
     mode: 'gps',
   })
@@ -224,7 +228,7 @@ export default function DashboardPage({
         {isLoadingSchedule ? (
           <p className="schedule-empty">Loading your schedule…</p>
         ) : (
-          !scheduleError && <ScheduleList items={scheduleWithStatus} />
+          !scheduleError && <ScheduleList items={scheduleWithStatus} onOpenDetails={setDetailsItem} />
         )}
         <BroadcastFeed items={broadcasts} />
         {config.optionals.length > 0 && (
@@ -281,8 +285,18 @@ export default function DashboardPage({
           </p>
         )}
       </section>
+      <ResourceLibraryPanel role="student" subjects={uniqueSubjects(schedule)} />
       <FreeClassroomFinder />
       <FacultyNewsFeed />
+      {detailsItem && (
+        <ClassDetailDrawer
+          classId={detailsItem.class_id}
+          onClose={() => setDetailsItem(null)}
+          role="student"
+          subtitle={`${detailsItem.time} · ${detailsItem.building_name}`}
+          title={detailsItem.subject}
+        />
+      )}
     </main>
   )
 }

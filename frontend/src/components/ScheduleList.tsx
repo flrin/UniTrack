@@ -45,7 +45,14 @@ function getAttendanceLabel(phase: ClassPhase, status: AttendanceStatus): Attend
  * class's phase follows the clock and attendance is reported by the heartbeat.
  * Broadcast effects (moved room, delayed start, cancellation) show as badges.
  */
-export default function ScheduleList({ items }: { items: readonly ScheduleItem[] }) {
+export default function ScheduleList({
+  items,
+  onOpenDetails,
+}: {
+  items: readonly ScheduleItem[]
+  /** Shows a "Materials" button on each card. */
+  onOpenDetails?: (item: ScheduleItem) => void
+}) {
   const now = useNow()
   const todaysClasses = getTodaysClasses(items, now).sort(
     (a, b) => Date.parse(a.start_time) - Date.parse(b.start_time),
@@ -88,6 +95,11 @@ export default function ScheduleList({ items }: { items: readonly ScheduleItem[]
                 </div>
               )}
               {item.teams && <TeamsChannelBadge teams={item.teams} />}
+              {onOpenDetails && (
+                <button className="materials-button" onClick={() => onOpenDetails(item)} type="button">
+                  Materials
+                </button>
+              )}
             </div>
             {!item.is_cancelled && (
               <div className="schedule-statuses">

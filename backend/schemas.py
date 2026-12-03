@@ -181,6 +181,93 @@ class BroadcastDeleteResult(BaseModel):
     reverted: bool
 
 
+ResourceType = Literal["slides", "lab_sheet", "student_notes", "study_guide", "link"]
+# Official material (slides, lab sheets) is teacher-only. Students share the rest.
+STUDENT_RESOURCE_TYPES = frozenset({"student_notes", "study_guide", "link"})
+
+
+class CourseResourceCreatePayload(BaseModel):
+    """A class attachment: an uploaded file, an external link, or both."""
+
+    title: str = Field(min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=500)
+    resource_type: ResourceType
+    stored_file_id: Optional[str] = Field(default=None, max_length=64)
+    external_url: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("title must not be blank")
+        return stripped
+
+    @field_validator("description", "stored_file_id", "external_url")
+    @classmethod
+    def _blank_to_none(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("external_url")
+    @classmethod
+    def _http_only(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.lower().startswith(("http://", "https://")):
+            raise ValueError("external_url must start with http:// or https://")
+        return value
+
+    @model_validator(mode="after")
+    def _needs_content(self):
+        if not self.stored_file_id and not self.external_url:
+            raise ValueError("attach a file or provide an external_url")
+        return self
+
+
+class StoredFileItem(BaseModel):
+    file_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    download_url: str
+
+
+class CourseResourceItem(BaseModel):
+    id: str
+    class_session_id: str
+    subject: str
+    resource_type: ResourceType
+    title: str
+    description: Optional[str] = None
+    author_name: str
+    author_role: Literal["teacher", "student"]
+    author_attended_session: bool = False
+    is_teacher_verified: bool = False
+    is_pinned: bool = False
+    external_url: Optional[str] = None
+    file: Optional[StoredFileItem] = None
+    session_date: Optional[str] = None
+    session_time: Optional[str] = None
+    class_type: Optional[str] = None
+    created_at: datetime
+    can_manage: bool = False  # may delete
+    can_verify: bool = False  # may verify and pin (teaches the subject)
+
+
+class CourseResourceVerifyPayload(BaseModel):
+    is_teacher_verified: bool
+    is_pinned: Optional[bool] = None
+
+
+class ResourceDeleteResult(BaseModel):
+    id: str
+    file_removed: bool
+
+
+class DownloadTokenResponse(BaseModel):
+    url: str
+
+
 class StudentScheduleItem(BaseModel):
     class_id: str
     subject: str

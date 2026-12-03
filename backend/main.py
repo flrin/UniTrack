@@ -9,8 +9,9 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Header, Query, WebSocket
+from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,12 +22,16 @@ from models import (
     AttendanceRecord,
     Classroom,
     ClassSession,
+    CourseResource,
     FacultyAnnouncement,
     SessionBroadcast,
+    StoredFile,
     TeamsChannel,
     User,
     UserAnnouncementRead,
 )
+from signed_urls import make_download_token, verify_download_token
+from storage import delete_stored_file, file_path, is_inline, save_upload
 from broadcasts import (
     BROADCAST_HISTORY_DAYS,
     apply_overrides_to_busy_slots,
@@ -46,6 +51,7 @@ from ws_manager import (
 )
 from room_availability import compute_availability, format_minute_of_day, load_busy_slots
 from schemas import (
+    STUDENT_RESOURCE_TYPES,
     AnnouncementItem,
     BroadcastCreatePayload,
     BroadcastDeleteResult,
@@ -53,8 +59,15 @@ from schemas import (
     CheckInPayload,
     ClassroomItem,
     CommuteLegItem,
+    CourseResourceCreatePayload,
+    CourseResourceItem,
+    CourseResourceVerifyPayload,
+    DownloadTokenResponse,
     FreeRoomItem,
     NewsCategory,
+    ResourceDeleteResult,
+    ResourceType,
+    StoredFileItem,
     NewsFeedResponse,
     NewsReadResult,
     NewsRefreshResult,
@@ -1556,6 +1569,330 @@ def delete_teacher_broadcast(
         class_ids=sibling_ids,
     )
     return BroadcastDeleteResult(id=broadcast.id, reverted=reverted)
+
+
+# ---------------------------------------------------------------------------
+# Course resources, file uploads, and download grants (feature 06)
+# ---------------------------------------------------------------------------
+
+def _require_user(db: Session, user_id: str) -> User:
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    return user
+
+
+def _user_can_access_subject(db: Session, user: User, subject: str) -> bool:
+    """Teachers who teach the subject, and students with it in their schedule or electives."""
+    key = subject.strip().lower()
+    if user.role == "teacher":
+        candidates = db.query(ClassSession).filter(func.lower(func.trim(ClassSession.subject)) == key).all()
+        return any(_is_teacher_assigned_to_class(user, session) for session in candidates)
+    if user.role == "student" and user.group:
+        return any(session.subject.strip().lower() == key for session in _student_sessions_query(db, user).all())
+    return False
+
+
+def _resource_session_access(user: User, session: ClassSession) -> bool:
+    if user.role == "teacher":
+        return _is_teacher_assigned_to_class(user, session)
+    if user.role == "student":
+        return _student_matches_session(user, session)
+    return False
+
+
+def _can_view_file(db: Session, user: User, stored: StoredFile) -> bool:
+    """The uploader, or anyone who can open a resource that references the file.
+
+    Lab tickets (feature 09) add their own reference check here.
+    """
+    if stored.uploader_id == user.id:
+        return True
+    references = db.query(CourseResource).filter(CourseResource.stored_file_id == stored.id).all()
+    return any(_user_can_access_subject(db, user, resource.subject) for resource in references)
+
+
+def _authorized_stored_file(db: Session, user: User, file_id: str) -> StoredFile:
+    stored: Optional[StoredFile] = db.get(StoredFile, file_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    if not _can_view_file(db, user, stored):
+        raise HTTPException(status_code=403, detail="You do not have access to this file")
+    return stored
+
+
+def _stored_file_item(stored: StoredFile) -> StoredFileItem:
+    return StoredFileItem(
+        file_id=stored.id,
+        filename=stored.original_filename,
+        content_type=stored.content_type,
+        size_bytes=stored.size_bytes,
+        download_url=f"/api/files/{stored.id}",
+    )
+
+
+def _session_start(db: Session, resource: CourseResource) -> datetime:
+    session = db.get(ClassSession, resource.class_session_id)
+    return ensure_utc(session.start_time) if session else datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _resource_item(db: Session, resource: CourseResource, user: User) -> CourseResourceItem:
+    author = db.get(User, resource.author_id)
+    session = db.get(ClassSession, resource.class_session_id)
+    stored = db.get(StoredFile, resource.stored_file_id) if resource.stored_file_id else None
+    start = ensure_utc(session.start_time) if session else None
+    can_verify = user.role == "teacher" and _user_can_access_subject(db, user, resource.subject)
+    return CourseResourceItem(
+        id=resource.id,
+        class_session_id=resource.class_session_id,
+        subject=resource.subject,
+        resource_type=resource.resource_type,
+        title=resource.title,
+        description=resource.description,
+        author_name=author.name if author else "Unknown",
+        author_role=resource.author_role,
+        author_attended_session=bool(resource.author_attended_session),
+        is_teacher_verified=bool(resource.is_teacher_verified),
+        is_pinned=bool(resource.is_pinned),
+        external_url=resource.external_url,
+        file=_stored_file_item(stored) if stored else None,
+        session_date=to_campus_time(start).date().isoformat() if start else None,
+        session_time=fmt_time(start) if start else None,
+        class_type=session.class_type if session else None,
+        created_at=ensure_utc(resource.created_at),
+        can_manage=resource.author_id == user.id or can_verify,
+        can_verify=can_verify,
+    )
+
+
+@app.post("/api/files/upload", response_model=StoredFileItem, status_code=201)
+def upload_file(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Stores an uploaded file so it can be attached to a resource with `stored_file_id`."""
+    user = _require_user(db, user_id)
+    return _stored_file_item(save_upload(db, user.id, file))
+
+
+@app.post("/api/files/{file_id}/download-token", response_model=DownloadTokenResponse)
+def create_download_token(
+    file_id: str,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Returns a 5-minute link for `<a href>` and `<img>` tags. The same access check as the file itself runs first."""
+    user = _require_user(db, user_id)
+    _authorized_stored_file(db, user, file_id)
+    token = make_download_token(file_id, user.id)
+    return DownloadTokenResponse(url=f"/api/files/{file_id}?dl={token}")
+
+
+@app.get("/api/files/{file_id}")
+def download_file(
+    file_id: str,
+    dl: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Streams a file. Auth is a Bearer header, or a `?dl=` grant from `/download-token`. A login UUID in the query is rejected."""
+    if dl is not None:
+        grant_user_id = verify_download_token(dl, file_id)
+        if grant_user_id is None:
+            raise HTTPException(status_code=401, detail="Download link is invalid or has expired")
+        user_id = grant_user_id
+    else:
+        user_id = get_current_user_id(authorization)
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Unknown user")
+
+    stored = _authorized_stored_file(db, user, file_id)
+    path = file_path(stored)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="File is missing on the server")
+    return FileResponse(
+        path,
+        media_type=stored.content_type,
+        filename=stored.original_filename,
+        content_disposition_type="inline" if is_inline(stored.original_filename) else "attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/sessions/{class_id}/resources", response_model=List[CourseResourceItem])
+def list_session_resources(
+    class_id: str,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Materials for one class date, shared with every lecture sibling. Pinned and verified items come first."""
+    user = _require_user(db, user_id)
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    if not _resource_session_access(user, session):
+        raise HTTPException(status_code=403, detail="You do not have access to this class")
+
+    sibling_ids = get_sibling_session_ids(db, session)
+    rows = (
+        db.query(CourseResource)
+        .filter(CourseResource.class_session_id.in_(sibling_ids))
+        .order_by(
+            CourseResource.is_pinned.desc(),
+            CourseResource.is_teacher_verified.desc(),
+            CourseResource.created_at.desc(),
+            CourseResource.id.desc(),
+        )
+        .all()
+    )
+    return [_resource_item(db, row, user) for row in rows]
+
+
+@app.post("/api/sessions/{class_id}/resources", response_model=CourseResourceItem, status_code=201)
+def create_session_resource(
+    class_id: str,
+    payload: CourseResourceCreatePayload,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Attaches a file, a link, or both to a class date. Teacher posts are verified automatically."""
+    user = _require_user(db, user_id)
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    if not _resource_session_access(user, session):
+        raise HTTPException(status_code=403, detail="You do not have access to this class")
+    if user.role == "student" and payload.resource_type not in STUDENT_RESOURCE_TYPES:
+        raise HTTPException(status_code=422, detail="Students can share notes, study guides, and links only")
+
+    stored: Optional[StoredFile] = None
+    if payload.stored_file_id:
+        stored = db.get(StoredFile, payload.stored_file_id)
+        if stored is None:
+            raise HTTPException(status_code=422, detail="Uploaded file not found")
+        if stored.uploader_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only attach files you uploaded")
+
+    sibling_ids = get_sibling_session_ids(db, session)
+    attended = False
+    if user.role == "student":
+        attended = (
+            db.query(AttendanceRecord.id)
+            .filter(
+                AttendanceRecord.user_id == user.id,
+                AttendanceRecord.class_session_id.in_(sibling_ids),
+                AttendanceRecord.status == "Present",
+            )
+            .first()
+            is not None
+        )
+    is_teacher = user.role == "teacher"
+    resource = CourseResource(
+        class_session_id=min(sibling_ids),
+        subject=session.subject.strip(),
+        author_id=user.id,
+        author_role=user.role,
+        resource_type=payload.resource_type,
+        title=payload.title,
+        description=payload.description,
+        stored_file_id=stored.id if stored else None,
+        external_url=payload.external_url,
+        author_attended_session=attended,
+        is_teacher_verified=is_teacher,
+        verified_by_teacher_id=user.id if is_teacher else None,
+        is_pinned=False,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(resource)
+    db.commit()
+    db.refresh(resource)
+    return _resource_item(db, resource, user)
+
+
+@app.patch("/api/teacher/resources/{resource_id}/verify", response_model=CourseResourceItem)
+def verify_resource(
+    resource_id: str,
+    payload: CourseResourceVerifyPayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Verifies or pins a resource. Only a teacher who teaches the subject may do this."""
+    resource: Optional[CourseResource] = db.get(CourseResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if not _user_can_access_subject(db, teacher, resource.subject):
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+
+    if resource.author_role != "teacher":
+        resource.is_teacher_verified = payload.is_teacher_verified
+        resource.verified_by_teacher_id = teacher.id if payload.is_teacher_verified else None
+    if payload.is_pinned is not None:
+        resource.is_pinned = payload.is_pinned
+    db.add(resource)
+    db.commit()
+    db.refresh(resource)
+    return _resource_item(db, resource, teacher)
+
+
+@app.delete("/api/resources/{resource_id}", response_model=ResourceDeleteResult)
+def delete_resource(
+    resource_id: str,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Deletes a resource. The author or a teacher of the subject may do this. The file goes too unless something else uses it."""
+    user = _require_user(db, user_id)
+    resource: Optional[CourseResource] = db.get(CourseResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    can_moderate = user.role == "teacher" and _user_can_access_subject(db, user, resource.subject)
+    if resource.author_id != user.id and not can_moderate:
+        raise HTTPException(status_code=403, detail="You cannot delete this resource")
+
+    file_id = resource.stored_file_id
+    db.delete(resource)
+    db.commit()
+    file_removed = delete_stored_file(db, file_id) if file_id else False
+    return ResourceDeleteResult(id=resource_id, file_removed=file_removed)
+
+
+@app.get("/api/subjects/{subject}/resources", response_model=List[CourseResourceItem])
+def list_subject_resources(
+    subject: str,
+    resource_type: Optional[ResourceType] = Query(None),
+    verified_only: bool = Query(False),
+    search: Optional[str] = Query(None, max_length=120),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Subject-wide resource library, newest class date first. Filters: type, verified only, and text search."""
+    user = _require_user(db, user_id)
+    if not _user_can_access_subject(db, user, subject):
+        raise HTTPException(status_code=403, detail="You do not have access to this subject")
+
+    query = db.query(CourseResource).filter(
+        func.lower(func.trim(CourseResource.subject)) == subject.strip().lower()
+    )
+    if resource_type:
+        query = query.filter(CourseResource.resource_type == resource_type)
+    if verified_only:
+        query = query.filter(CourseResource.is_teacher_verified.is_(True))
+    rows = query.all()
+    rows.sort(key=lambda row: (_session_start(db, row), ensure_utc(row.created_at)), reverse=True)
+
+    items = [_resource_item(db, row, user) for row in rows]
+    needle = (search or "").strip().lower()
+    if needle:
+        items = [
+            item
+            for item in items
+            if needle in item.title.lower()
+            or needle in (item.description or "").lower()
+            or needle in item.author_name.lower()
+        ]
+    return items
 
 
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.

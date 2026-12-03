@@ -160,6 +160,46 @@ class UserAnnouncementRead(Base):
     read_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
+class StoredFile(Base):
+    """An uploaded file on local disk. Only `storage.py` reads or writes the disk path."""
+
+    __tablename__ = "stored_files"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    uploader_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    original_filename = Column(String, nullable=False)
+    stored_filename = Column(String, nullable=False, unique=True)  # "{file_id}_{safe_name}" under UPLOAD_DIR
+    content_type = Column(String, nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class CourseResource(Base):
+    """A teacher or student attachment on one dated class, aggregated per subject in the resource library.
+
+    `class_session_id` is the canonical id of the lecture (lowest sibling id), so a lecture's material is
+    shared by every subgroup. `author_attended_session` is a snapshot taken when the row is created.
+    """
+
+    __tablename__ = "course_resources"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    class_session_id = Column(String, ForeignKey("class_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False, index=True)
+    author_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    author_role = Column(String, nullable=False)  # "teacher" | "student"
+    resource_type = Column(String, nullable=False)  # "slides" | "lab_sheet" | "student_notes" | "study_guide" | "link"
+    title = Column(String, nullable=False)
+    description = Column(String, nullable=True)
+    stored_file_id = Column(String, ForeignKey("stored_files.id", ondelete="SET NULL"), nullable=True, index=True)
+    external_url = Column(String, nullable=True)
+    author_attended_session = Column(Boolean, default=False, nullable=False)
+    is_teacher_verified = Column(Boolean, default=False, nullable=False)
+    verified_by_teacher_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    is_pinned = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
 class SessionBroadcast(Base):
     """A teacher broadcast for one class. Schedule overrides are derived from these rows at read time.
 
