@@ -419,3 +419,44 @@ class QAUpvoteDigest(Base):
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     question_id = Column(String, ForeignKey("qa_questions.id", ondelete="CASCADE"), nullable=False, index=True)
     voter_digest = Column(String, nullable=False)
+
+
+class CompletedElective(Base):
+    """A student's verified completion of an optional course (feature 12). Unlocks a review of that course.
+
+    `verification_method` is "attendance" (automatic, from regular Present classes) or "teacher" (seeded or verified
+    by a teacher). The subject is the canonical optional-course name.
+    """
+
+    __tablename__ = "completed_electives"
+    __table_args__ = (UniqueConstraint("user_id", "subject", name="uq_completed_elective_user_subject"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False, index=True)
+    verification_method = Column(String, nullable=False)  # attendance | teacher
+    verified_by_teacher_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    academic_year_label = Column(String, nullable=True)
+    verified_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ElectiveReview(Base):
+    """One review per verified student per course, editable by its author. `user_id` exists only for ownership and
+    uniqueness. It is never part of a public response."""
+
+    __tablename__ = "elective_reviews"
+    __table_args__ = (UniqueConstraint("user_id", "subject", name="uq_elective_review_user_subject"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False, index=True)
+    verification_badge = Column(String, nullable=False)  # Attendance-Verified | Teacher-Verified
+    reviewer_year_code = Column(String, nullable=True)
+    workload_rating = Column(Integer, nullable=False)  # 1 light .. 5 heavy
+    project_heaviness = Column(Integer, nullable=False)  # 1 none .. 5 major project
+    quality_rating = Column(Integer, nullable=False)  # 1 .. 5
+    exam_format = Column(String, nullable=False)
+    would_recommend = Column(Boolean, nullable=False)
+    comment = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

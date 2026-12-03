@@ -13,6 +13,7 @@ import ScheduleList from '../components/ScheduleList'
 import StudentActivityScores from '../components/StudentActivityScores'
 import StudentLabProgress from '../components/StudentLabProgress'
 import StudentLabQueuePanel from '../components/StudentLabQueuePanel'
+import ElectiveReviewsPanel from '../components/ElectiveReviewsPanel'
 import QAWallPanel from '../components/QAWallPanel'
 import StudentPollPanel from '../components/StudentPollPanel'
 import ToastBanner from '../components/ToastBanner'
@@ -324,6 +325,10 @@ export default function DashboardPage({
         <p className="intro">Bonus points from in-class activity, counted per subject.</p>
         <StudentActivityScores refreshKey={activityKey} />
         <StudentLabProgress refreshKey={activityKey} />
+      </section>
+      <section className="dashboard-card">
+        <h2>Elective reviews</h2>
+        <ElectiveReviewsPanel />
       </section>
       <NotificationPermissionBar />
       <CommuteAlertCard />

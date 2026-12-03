@@ -8,6 +8,7 @@ import LabMatrixGrid from '../components/LabMatrixGrid'
 import TeacherLabQueuePanel from '../components/TeacherLabQueuePanel'
 import TeacherPollPanel from '../components/TeacherPollPanel'
 import QAWallPanel from '../components/QAWallPanel'
+import ElectiveVerifyPanel from '../components/ElectiveVerifyPanel'
 import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -222,6 +223,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           )}
           <TeacherPollPanel classId={selected.id} classType={selected.class_type ?? null} />
           <QAWallPanel classId={selected.id} role="teacher" subject={selected.subject} />
+          {selected.is_optional && <ElectiveVerifyPanel students={students} subject={selected.subject} />}
         </section>
       )}
 

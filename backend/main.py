@@ -52,6 +52,13 @@ from schemas import (
     QueueGradePayload,
     QueueJoinPayload,
     QueueTicketItem,
+    ElectiveCourseInsights,
+    ElectiveEligibilityItem,
+    ElectiveReviewItem,
+    ElectiveReviewPayload,
+    ElectiveVerifyPayload,
+    ElectiveVerifyResult,
+    PublicElectiveReviewItem,
     QAArchiveDay,
     QACreatePayload,
     QAModerationPayload,
@@ -70,8 +77,21 @@ from polls import (
     voter_hash,
 )
 from qa import voter_digest, wall_sort_key
+from electives import (
+    BADGE_ATTENDANCE,
+    BADGE_TEACHER,
+    METHOD_ATTENDANCE,
+    METHOD_TEACHER,
+    average_rating,
+    badge_for_method,
+    common_exam_formats,
+    min_attendance,
+    recommend_percent,
+)
 from models import (
     AttendanceRecord,
+    CompletedElective,
+    ElectiveReview,
     BonusPointEntry,
     Classroom,
     ClassSession,
@@ -3907,6 +3927,266 @@ def subject_qa_archive(
         QAArchiveDay(session_date=day, questions=_qa_items(db, viewer, _qa_sorted(by_day[day])))
         for day in sorted(by_day, reverse=True)
     ]
+
+
+# ---------------------------------------------------------------------------
+# Elective reviews (feature 12). Reviews are anonymous on the way out; a student may review only a verified course.
+# ---------------------------------------------------------------------------
+
+
+def _optional_subject_names(db: Session) -> Dict[str, str]:
+    """subject_key -> canonical name, for every optional course in the timetable."""
+    names: Dict[str, str] = {}
+    for (name,) in db.query(ClassSession.subject).filter(ClassSession.is_optional.is_(True)).distinct().all():
+        if name and name.strip():
+            names.setdefault(subject_key(name), name.strip())
+    return names
+
+
+def _canonical_optional_subject(db: Session, subject: str) -> Optional[str]:
+    return _optional_subject_names(db).get(subject_key(subject))
+
+
+def _attended_regular_count(db: Session, student: User, canonical_subject: str) -> int:
+    """Distinct regular Present records in this optional course. Visiting-lab check-ins never count."""
+    wanted = subject_key(canonical_subject)
+    rows = (
+        db.query(AttendanceRecord.id, ClassSession.subject)
+        .join(ClassSession, ClassSession.id == AttendanceRecord.class_session_id)
+        .filter(
+            AttendanceRecord.user_id == student.id,
+            AttendanceRecord.status == "Present",
+            AttendanceRecord.is_makeup_visit.is_(False),
+            ClassSession.is_optional.is_(True),
+        )
+        .all()
+    )
+    return len({record_id for record_id, name in rows if subject_key(name) == wanted})
+
+
+def _student_lists_optional(student: User, canonical_subject: str) -> bool:
+    wanted = subject_key(canonical_subject)
+    return any(subject_key(name) == wanted for name in (student.optionals or []) if name and name.strip())
+
+
+def resolve_elective_verification(db: Session, student: User, canonical_subject: str) -> Optional[str]:
+    """The student's badge for an optional course, or None. Attendance verification is saved the first time it is earned."""
+    completed = (
+        db.query(CompletedElective)
+        .filter(CompletedElective.user_id == student.id, CompletedElective.subject == canonical_subject)
+        .first()
+    )
+    if completed is not None:
+        return badge_for_method(completed.verification_method)
+    if not _student_lists_optional(student, canonical_subject):
+        return None
+    if _attended_regular_count(db, student, canonical_subject) < min_attendance():
+        return None
+    db.add(
+        CompletedElective(
+            id=str(uuid.uuid4()),
+            user_id=student.id,
+            subject=canonical_subject,
+            verification_method=METHOD_ATTENDANCE,
+            verified_by_teacher_id=None,
+            academic_year_label=None,
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    return BADGE_ATTENDANCE
+
+
+def _review_item(review: ElectiveReview) -> ElectiveReviewItem:
+    return ElectiveReviewItem(
+        id=review.id,
+        subject=review.subject,
+        verification_badge=review.verification_badge,
+        reviewer_year_code=review.reviewer_year_code,
+        workload_rating=review.workload_rating,
+        project_heaviness=review.project_heaviness,
+        quality_rating=review.quality_rating,
+        exam_format=review.exam_format,
+        would_recommend=bool(review.would_recommend),
+        comment=review.comment,
+        created_at=ensure_utc(review.created_at),
+        updated_at=ensure_utc(review.updated_at),
+    )
+
+
+def _public_review(review: ElectiveReview) -> PublicElectiveReviewItem:
+    return PublicElectiveReviewItem(
+        verification_badge=review.verification_badge,
+        reviewer_year_code=review.reviewer_year_code,
+        workload_rating=review.workload_rating,
+        project_heaviness=review.project_heaviness,
+        quality_rating=review.quality_rating,
+        exam_format=review.exam_format,
+        would_recommend=bool(review.would_recommend),
+        comment=review.comment,
+        created_at=ensure_utc(review.created_at),
+    )
+
+
+def _course_insights(db: Session, canonical_subject: str) -> ElectiveCourseInsights:
+    reviews = (
+        db.query(ElectiveReview)
+        .filter(ElectiveReview.subject == canonical_subject)
+        .order_by(ElectiveReview.created_at.desc())
+        .all()
+    )
+    return ElectiveCourseInsights(
+        subject=canonical_subject,
+        review_count=len(reviews),
+        avg_workload=average_rating([r.workload_rating for r in reviews]),
+        avg_project_heaviness=average_rating([r.project_heaviness for r in reviews]),
+        avg_quality=average_rating([r.quality_rating for r in reviews]),
+        recommend_percent=recommend_percent([bool(r.would_recommend) for r in reviews]),
+        common_exam_formats=common_exam_formats([r.exam_format for r in reviews]),
+        reviews=[_public_review(r) for r in reviews[:10]],
+    )
+
+
+@app.get("/api/electives/reviews", response_model=List[ElectiveCourseInsights])
+def list_elective_insights(
+    subject: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Public and anonymous, with no login: the config form shows it before the student signs in."""
+    names = _optional_subject_names(db)
+    if subject is not None:
+        names = {key: name for key, name in names.items() if key == subject_key(subject)}
+    return [_course_insights(db, name) for name in sorted(names.values())]
+
+
+@app.get("/api/student/electives/eligible", response_model=List[ElectiveEligibilityItem])
+def list_elective_eligibility(
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Every optional course the student lists or has completed, with the progress toward a review."""
+    names = _optional_subject_names(db)
+    canonical_subjects: Set[str] = set()
+    for name in student.optionals or []:
+        if name and name.strip() and subject_key(name) in names:
+            canonical_subjects.add(names[subject_key(name)])
+    canonical_subjects.update(
+        row[0] for row in db.query(CompletedElective.subject).filter(CompletedElective.user_id == student.id).all()
+    )
+
+    required = min_attendance()
+    items: List[ElectiveEligibilityItem] = []
+    for canonical in sorted(canonical_subjects):
+        badge = resolve_elective_verification(db, student, canonical)
+        review = (
+            db.query(ElectiveReview)
+            .filter(ElectiveReview.user_id == student.id, ElectiveReview.subject == canonical)
+            .first()
+        )
+        items.append(
+            ElectiveEligibilityItem(
+                subject=canonical,
+                eligible=badge is not None,
+                badge=badge,
+                present_count=_attended_regular_count(db, student, canonical),
+                required_count=required,
+                my_review=_review_item(review) if review is not None else None,
+            )
+        )
+    return items
+
+
+@app.post("/api/student/electives/reviews", response_model=ElectiveReviewItem)
+def submit_elective_review(
+    payload: ElectiveReviewPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Creates or edits the student's review of a verified optional course. `403` until the course is verified."""
+    canonical = _canonical_optional_subject(db, payload.subject)
+    if canonical is None:
+        raise HTTPException(status_code=404, detail=f"'{payload.subject}' is not an optional course")
+    badge = resolve_elective_verification(db, student, canonical)
+    if badge is None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Attend at least {min_attendance()} regular classes of this course, or ask a teacher to verify you",
+        )
+
+    now = datetime.now(timezone.utc)
+    review = (
+        db.query(ElectiveReview)
+        .filter(ElectiveReview.user_id == student.id, ElectiveReview.subject == canonical)
+        .first()
+    )
+    if review is None:
+        review = ElectiveReview(
+            id=str(uuid.uuid4()),
+            user_id=student.id,
+            subject=canonical,
+            created_at=now,
+        )
+        db.add(review)
+    review.verification_badge = badge
+    review.reviewer_year_code = payload.reviewer_year_code
+    review.workload_rating = payload.workload_rating
+    review.project_heaviness = payload.project_heaviness
+    review.quality_rating = payload.quality_rating
+    review.exam_format = payload.exam_format
+    review.would_recommend = payload.would_recommend
+    review.comment = payload.comment
+    review.updated_at = now
+    db.commit()
+    db.refresh(review)
+    return _review_item(review)
+
+
+@app.post("/api/teacher/electives/verify", response_model=ElectiveVerifyResult)
+def verify_elective_completion(
+    payload: ElectiveVerifyPayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """A teacher of the optional course verifies a student's completion. Existing reviews get the new badge."""
+    student: Optional[User] = db.get(User, payload.student_id)
+    if student is None or student.role != "student":
+        raise HTTPException(status_code=404, detail=f"Student '{payload.student_id}' not found")
+    canonical = _canonical_optional_subject(db, payload.subject)
+    if canonical is None:
+        raise HTTPException(status_code=404, detail=f"'{payload.subject}' is not an optional course")
+
+    optional_sessions = db.query(ClassSession).filter(ClassSession.is_optional.is_(True)).all()
+    taught = any(
+        subject_key(session.subject) == subject_key(canonical) and _is_teacher_assigned_to_class(teacher, session)
+        for session in optional_sessions
+    )
+    if not taught:
+        raise HTTPException(status_code=403, detail="You do not teach this course")
+
+    now = datetime.now(timezone.utc)
+    completed = (
+        db.query(CompletedElective)
+        .filter(CompletedElective.user_id == student.id, CompletedElective.subject == canonical)
+        .first()
+    )
+    if completed is None:
+        completed = CompletedElective(id=str(uuid.uuid4()), user_id=student.id, subject=canonical)
+        db.add(completed)
+    completed.verification_method = METHOD_TEACHER
+    completed.verified_by_teacher_id = teacher.id
+    completed.academic_year_label = payload.academic_year_label
+    completed.verified_at = now
+    db.query(ElectiveReview).filter(
+        ElectiveReview.user_id == student.id,
+        ElectiveReview.subject == canonical,
+    ).update({"verification_badge": BADGE_TEACHER}, synchronize_session=False)
+    db.commit()
+    return ElectiveVerifyResult(
+        student_id=student.id,
+        subject=canonical,
+        badge=BADGE_TEACHER,
+        academic_year_label=payload.academic_year_label,
+    )
 
 
 @app.websocket("/ws/user")
