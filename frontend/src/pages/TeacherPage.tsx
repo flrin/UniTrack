@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
 import StudentRoster from '../components/StudentRoster'
 import TeacherBroadcastPanel from '../components/TeacherBroadcastPanel'
+import ClassDetailDrawer from '../components/ClassDetailDrawer'
+import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
@@ -11,6 +13,7 @@ import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClie
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
 import type { TeacherClass } from '../types/teacher'
 import { findCurrentClass } from '../utils/scheduleTime'
+import { uniqueSubjects } from '../utils/resources'
 
 interface Props {
   onLogout: () => void
@@ -29,6 +32,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken() ?? '')
   const [fetchTrigger, setFetchTrigger] = useState<number>(0)
+  const [materialsOpen, setMaterialsOpen] = useState<boolean>(false)
 
   useEffect(() => {
     let active = true
@@ -190,6 +194,9 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
             {selected.time} · {selectedGroupLabel}
           </p>
           {selected.teams && <TeamsChannelBadge teams={selected.teams} />}
+          <button className="materials-button" onClick={() => setMaterialsOpen(true)} type="button">
+            Materials
+          </button>
           <StudentRoster students={students} onOverride={handleOverride} />
         </section>
       )}
@@ -207,8 +214,18 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           selected={selected}
         />
       )}
+      <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />
       <FreeClassroomFinder />
       <FacultyNewsFeed />
+      {materialsOpen && selected && (
+        <ClassDetailDrawer
+          classId={selected.id}
+          onClose={() => setMaterialsOpen(false)}
+          role="teacher"
+          subtitle={selected.time}
+          title={selected.subject}
+        />
+      )}
     </main>
   )
 }

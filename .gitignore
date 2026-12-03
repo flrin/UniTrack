@@ -15,3 +15,6 @@ build/
 .env
 .env.local
 .DS_Store
+
+# Uploaded files (feature 06)
+backend/uploads/

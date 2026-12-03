@@ -62,6 +62,9 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `SCRAPE_ALL_ROOM_TIMETABLES` | Set to `0` to skip per-room timetable scraping during `POST /api/schedule/refresh` and `POST /api/rooms/sync` (tests set `0`) | `1` |
 | `COMMUTE_BUFFER_MINUTES` | Extra minutes added to each commute's travel time when computing `leave_by_time` in `GET /api/student/commutes` (the `buffer_minutes` query parameter overrides it, 0–60) | `5` |
 | `NEWS_REFRESH_MINUTES` | Background refresh interval for faculty announcements from cs.ubbcluj.ro. The job runs once at startup and then on this interval; `0` disables it (`POST /api/news/refresh` still works; tests set `0`) | `120` |
+| `UPLOAD_DIR` | Folder for uploaded class materials. It is created on first use and is git-ignored (`backend/uploads/`). | `backend/uploads` |
+| `MAX_UPLOAD_MB` | Largest accepted upload in megabytes. Bigger files get `413`. | `15` |
+| `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links. Set it in any shared deployment. Without it a random key is used, and links stop working after a restart. | none |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -82,6 +85,7 @@ A role-based web application for automated university attendance using HTML5 Geo
 *   **Scraping & Parsing:** `BeautifulSoup4` and `httpx` for HTML parsing, `pypdf` for parsing optional course PDFs, Google Maps Geocoding API (with campus building fallbacks).
 *   **Database Math:** Haversine formula on the backend to validate distances.
 *   **Real-time:** FastAPI WebSockets (`/ws/user`, `/ws/session/{class_id}`) served by one shared hub. The Vite dev server proxies `/ws` with `ws: true`. Clients reconnect with backoff.
+*   **File storage:** Local disk under `UPLOAD_DIR`, written by `backend/storage.py`, with multipart uploads (`python-multipart`). Downloads use HMAC-signed grants that last 5 minutes (`backend/signed_urls.py`).
 
 ## Project Structure
 ```text
@@ -307,6 +311,44 @@ Both foreign keys use `ondelete="CASCADE"`. SQLite enforces that only when forei
 ```
 
 Schedule effects are derived at read time, not written onto `ClassSession`. The effective room, delay, and cancellation come from the newest non-deleted applied broadcast of each kind for the class and its lecture siblings. Deleting a broadcast therefore reverts its effect with no repair step, and the scraped rows are never rewritten. A `general` notice never changes the schedule.
+
+**StoredFile (an uploaded file on local disk; only `storage.py` touches the path)**
+
+```json
+{
+  "id": "uuid",
+  "uploader_id": "uuid",
+  "original_filename": "Notite_curs.pdf", // Unsafe characters become "_"; the extension is kept
+  "stored_filename": "{id}_Notite_curs.pdf", // Path under UPLOAD_DIR
+  "content_type": "application/pdf",
+  "size_bytes": 20480,
+  "created_at": "2026-11-09T10:00:00Z"
+}
+```
+
+**CourseResource (a teacher or student attachment on one class date)**
+
+```json
+{
+  "id": "uuid",
+  "class_session_id": "canonical lecture id",
+  "subject": "Baze de date",
+  "author_id": "uuid",
+  "author_role": "student", // "teacher" | "student"
+  "resource_type": "student_notes", // "slides" | "lab_sheet" | "student_notes" | "study_guide" | "link"
+  "title": "Notite curs",
+  "description": null,
+  "stored_file_id": "uuid or null",
+  "external_url": "https://... or null",
+  "author_attended_session": true, // Snapshot: the author was Present on a sibling of this class when posting
+  "is_teacher_verified": false, // Always true for teacher posts; a teacher sets it for student posts
+  "verified_by_teacher_id": null,
+  "is_pinned": false,
+  "created_at": "2026-11-09T12:00:00Z"
+}
+```
+
+Deleting a resource removes its `StoredFile` only when nothing else references the file. A `SET NULL` reference never deletes the file from disk.
 
 ## API Contracts
 
@@ -541,6 +583,19 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`) and `broadcast.deleted` (payload `{id, class_session_id, reverted}`). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
 * **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
 
+### 12. Class Materials, Resource Library & File Downloads
+
+* **`POST /api/files/upload`** (Bearer, multipart field `file`, `201`): stores the file and returns `{file_id, filename, content_type, size_bytes, download_url}`. `415` for a type outside the allowlist, `413` above `MAX_UPLOAD_MB`, `422` for an empty file.
+* **`GET /api/files/{file_id}`:** streams the file. Auth is a Bearer header or `?dl=<grant>`. Only the uploader, or someone who can open a resource that references the file, gets access (`403` otherwise). PDFs and images open inline. Other types download as attachments. Responses carry `X-Content-Type-Options: nosniff`.
+* **`POST /api/files/{file_id}/download-token`** (Bearer, same access check): returns `{"url": "/api/files/{file_id}?dl=<grant>"}`. A grant lasts 5 minutes and works only for that file and user. It is a download credential, not a login: a login UUID in `?dl=` is rejected.
+* **`GET /api/sessions/{class_id}/resources`:** materials for one class date, shared with lecture siblings. Pinned items come first, then verified, then newest. Students must match the class and teachers must be assigned to it (`403` otherwise).
+* **`POST /api/sessions/{class_id}/resources`** (`201`): body `{title (1 to 120), description? (max 500), resource_type, stored_file_id?, external_url?}`. A file or an `http(s)` URL is required. Students may post only `student_notes`, `study_guide`, and `link`, and may attach only files they uploaded (`422` or `403`). Teacher posts are verified automatically. `author_attended_session` is set from the author's `Present` attendance on the class's sibling sessions.
+* **`PATCH /api/teacher/resources/{id}/verify`:** body `{is_teacher_verified, is_pinned?}`. Only a teacher who teaches the subject may call it (`403`). Teacher-authored items stay verified.
+* **`DELETE /api/resources/{id}`:** allowed for the author or a subject teacher. **Response:** `{"id": "uuid", "file_removed": true}`.
+* **`GET /api/subjects/{subject}/resources`:** the subject library, newest class first. Query: `resource_type`, `verified_only=true`, `search`. Open to teachers of the subject and to students with it in their schedule or electives (`403` otherwise).
+* **Item fields:** `author_name`, `session_date`, `session_time`, `class_type`, `file` (`{file_id, filename, content_type, size_bytes, download_url}`), `external_url`, `can_manage`, and `can_verify`.
+* **Lab tickets (feature 09):** when that feature lands, its file reference is added to `storage.is_file_referenced` and `main._can_view_file`.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -548,12 +603,15 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Map & Heartbeat (`DashboardPage`, `useAttendanceHeartbeat`, `MapView`):** Polls GPS only while a class window is active (immediate check-in + 60-second cadence), sends `POST /api/student/checkin`, and shares each successful GPS fix along with the active/next class's target coordinates with `MapView`. Missing credentials and HTTP/request errors remain visible as alerts.
 * **Teacher Teams Panel (`TeacherPage`, `TeacherTeamsPanel`):** Below the roster, the teacher picks a scope for the selected class's subject (all classes, this class type, or this group when the class is not a lecture) and saves a join code and/or link via `PUT /api/teacher/teams`. An existing channel for that scope prefills the form; **Remove** calls `DELETE /api/teacher/teams/{channel_id}`. Saving reloads the class list so the student-facing badge updates.
 * **Teacher Broadcast Panel (`TeacherBroadcastPanel`):** Above the Teams panel. The teacher picks **Notice**, **Room change**, **Delayed start**, or **Cancel class**, writes a message, and sends it through `POST /api/teacher/broadcasts`. The schedule-change checkbox is opt-in: unchecked, only the message goes out. Checked, the room picker (`GET /api/rooms/all`), the delay (1 to 240 minutes), or the cancellation applies to the schedule. The list shows the class's active broadcasts with **Delete**. Deleting restores the timetable when no other override remains.
+* **Materials & library (`ClassDetailDrawer`, `ResourceLibraryPanel`):** The **Materials** button on the selected class opens the same drawer. For subjects they teach, teachers can **Verify**/**Unverify** and **Pin** student notes, and **Delete** any item they manage. The library covers every subject in their classes.
 * **Free Classrooms (`FreeClassroomFinder`):** Shown below the map on the student dashboard and below the teacher's Teams panel. Pills filter by building (only buildings with rooms present), a toggle adds rooms freeing within 15 minutes, and "Nearest to me" takes a one-shot GPS fix (`getCurrentPosition`) for the distance sort. The list refreshes every 60 seconds from `GET /api/rooms/free`.
 * **Commutes Today (`CommuteAlertCard`):** Lists today's cross-building legs from `GET /api/student/commutes`, refreshed every 60 seconds. Each leg shows its route, travel estimate, and leave-by time, plus a "Tight gap" pill when the connection is short. Five minutes before leave-by the card shows "Get ready to leave in N min". From leave-by until the next class starts it shows "Leave now for {subject} in {room}!" with an **Open in Maps** link. A leg disappears once its next class starts.
 * **Browser notifications (`NotificationPermissionBar`, `notificationService`):** While the browser permission is `default`, a bar offers **Enable notifications**. With permission granted, the heads-up and leave-now moments also raise a native notification. Each alert fires at most once per leg per campus day (claims are stored in `sessionStorage` under `unitrack.notifications.sent`). Without permission, or where the Notifications API is unavailable, only the in-app card is shown.
 * **Faculty News (`FacultyNewsFeed`):** A card below Free Classrooms, also shown on the teacher page. Category and language chips filter the list from `GET /api/news`. The card shows an unread badge and a dot on unread items, with **Mark all read** and **Refresh** (`POST /api/news/refresh`). Opening a link marks that item read. The list reloads every 5 minutes.
 * **New-announcement alerts (`useNewsNotifications`):** Every 5 minutes and on window focus, the app fetches the 10 newest announcements and compares them with `localStorage["unitrack.news.last_seen_id"]`. The first visit only sets that baseline. After that, new items show an in-app toast (`ToastBanner`). With permission granted, up to 3 browser notifications are also sent, tagged `news-{id}`.
 * **Teacher broadcasts (`useWebSocket`, `BroadcastFeed`, `ScheduleList`):** The dashboard keeps one socket open to `/ws/user`. A `broadcast.created` event shows a toast and a browser notification, then the schedule and the 7-day announcement list refetch. A `broadcast.deleted` event refetches only. Schedule cards show **Moved to {room}**, **Delayed +N min**, or **Cancelled** badges. Start and end times use the effective (delayed) values, so Waiting and Tracking phases follow the delay. Cancelled classes are left out of the attendance heartbeat, the map, and the "current class" logic. The **Teacher announcements** card lists the broadcasts.
+* **Class materials (`ClassDetailDrawer`):** Each schedule card has a **Materials** button that opens a side drawer for that class date. It lists the attachments and notes, with the badges **Official material**, **✓ Teacher-verified**, **● Attended session**, and **Pinned**. A form adds a file, a link, or both. Files open through a download grant. Escape or a click on the backdrop closes the drawer.
+* **Resource library (`ResourceLibraryPanel`):** Subject picker (from the student's schedule), type filter, search, and a "verified only" toggle. Items are grouped by class date, newest first.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.
