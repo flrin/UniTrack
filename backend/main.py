@@ -5,11 +5,11 @@ from typing import Dict, List, Optional, Set
 
 from fastapi import Depends, FastAPI, HTTPException, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from database import Base, engine, get_db
-from models import AttendanceRecord, ClassSession, User
+from models import AttendanceRecord, ClassSession, TeamsChannel, User
 from schemas import (
     CheckInPayload,
     RosterStudentItem,
@@ -17,6 +17,8 @@ from schemas import (
     StudentScheduleItem,
     TeacherClassItem,
     TeacherOverridePayload,
+    TeacherTeamsUpsertPayload,
+    TeamsChannelSummary,
 )
 from scraper import ensure_year_code_loaded, refresh_schedule, seed_database
 
@@ -149,6 +151,95 @@ def fmt_time(dt: datetime) -> str:
     return local_dt.strftime("%I:%M %p").lstrip("0") or "12:00 AM"
 
 
+def _student_sessions_query(db: Session, user: User):
+    """Query of every ClassSession in a student's configured schedule (mandatory + chosen electives)."""
+    optionals: List[str] = user.optionals or []
+    group_filter = _group_filter_for(user.group)
+    mandatory_filter = (ClassSession.is_optional == False) & group_filter
+    if optionals:
+        elective_scope = or_(group_filter, ClassSession.required_group == "optional")
+        elective_filter = (
+            (ClassSession.is_optional == True)
+            & ClassSession.subject.in_(optionals)
+            & elective_scope
+        )
+        combined_filter = or_(mandatory_filter, elective_filter)
+    else:
+        combined_filter = mandatory_filter
+    return db.query(ClassSession).filter(combined_filter)
+
+
+# ---------------------------------------------------------------------------
+# Teams channel resolution (Feature 01)
+# ---------------------------------------------------------------------------
+
+def _teams_summary(channel: Optional[TeamsChannel]) -> Optional[TeamsChannelSummary]:
+    if channel is None:
+        return None
+    return TeamsChannelSummary(
+        id=channel.id,
+        subject=channel.subject,
+        class_type=channel.class_type or None,
+        required_group=channel.required_group or None,
+        team_code=channel.team_code,
+        channel_url=channel.channel_url,
+        note=channel.note,
+    )
+
+
+def _teams_candidates(db: Session, subject: str, cache: Optional[dict]) -> List[TeamsChannel]:
+    key = subject.strip().lower()
+    if cache is not None and key in cache:
+        return cache[key]
+    rows = db.query(TeamsChannel).filter(func.lower(TeamsChannel.subject) == key).all()
+    if cache is not None:
+        cache[key] = rows
+    return rows
+
+
+def _resolve_teams_for_session(
+    db: Session, session: ClassSession, cache: Optional[dict] = None
+) -> Optional[TeamsChannel]:
+    """Return the most specific Teams channel for a session, or None.
+
+    Teacher identity is checked first whenever the session names its teacher, so one
+    teacher's override never shadows another teacher's group of the same subject.
+    Specificity (after that filter): exact class type + group, then group override,
+    then class-type default, then course-wide default.
+    """
+    candidates = _teams_candidates(db, session.subject, cache)
+    if not candidates:
+        return None
+
+    if session.teacher_name:
+        teacher_cache: Dict[str, Optional[User]] = {}
+
+        def teacher_matches(row: TeamsChannel) -> bool:
+            if row.teacher_id not in teacher_cache:
+                teacher_cache[row.teacher_id] = db.get(User, row.teacher_id)
+            teacher = teacher_cache[row.teacher_id]
+            return teacher is not None and _is_teacher_assigned_to_class(teacher, session)
+
+        candidates = [row for row in candidates if teacher_matches(row)]
+        if not candidates:
+            return None
+
+    session_ct = (session.class_type or "").strip().lower()
+    session_rg = (session.required_group or "").strip().lower()
+    specificity_levels = (
+        lambda r: r.class_type.lower() == session_ct and r.required_group.lower() == session_rg,
+        lambda r: r.class_type == "" and r.required_group.lower() == session_rg,
+        lambda r: r.class_type.lower() == session_ct and r.required_group == "",
+        lambda r: r.class_type == "" and r.required_group == "",
+    )
+    for matches in specificity_levels:
+        hits = [row for row in candidates if matches(row)]
+        if hits:
+            # Deterministic tie-break when two teachers match at the same level.
+            return sorted(hits, key=lambda row: row.id)[0]
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Health check
 # ---------------------------------------------------------------------------
@@ -241,22 +332,8 @@ def get_student_schedule(
         return []
 
     ensure_year_code_loaded(db, user.group)
-    optionals: List[str] = user.optionals or []
 
-    group_filter = _group_filter_for(user.group)
-    mandatory_filter = (ClassSession.is_optional == False) & group_filter
-    if optionals:
-        elective_scope = or_(group_filter, ClassSession.required_group == "optional")
-        elective_filter = (
-            (ClassSession.is_optional == True)
-            & ClassSession.subject.in_(optionals)
-            & elective_scope
-        )
-        combined_filter = or_(mandatory_filter, elective_filter)
-    else:
-        combined_filter = mandatory_filter
-
-    query = db.query(ClassSession).filter(combined_filter)
+    query = _student_sessions_query(db, user)
     if target_date is not None or days is not None:
         anchor = target_date or datetime.now(get_campus_timezone()).date()
         window_start, window_end = campus_day_window_utc(anchor, days=days if days is not None else 1)
@@ -300,6 +377,10 @@ def get_student_schedule(
                 status=record.status if record else "Pending",
             )
         )
+
+    teams_cache: Dict[str, List[TeamsChannel]] = {}
+    for item, session in zip(result, sessions):
+        item.teams = _teams_summary(_resolve_teams_for_session(db, session, teams_cache))
     return result
 
 
@@ -469,6 +550,13 @@ def get_teacher_classes(
                     end_time=end_time,
                 )
             )
+
+    session_by_id = {s.id: s for s in assigned_sessions}
+    teams_cache: Dict[str, List[TeamsChannel]] = {}
+    for item in result:
+        item.teams = _teams_summary(
+            _resolve_teams_for_session(db, session_by_id[item.class_id], teams_cache)
+        )
     return result
 
 
@@ -712,3 +800,131 @@ def teacher_override_attendance(
     db.commit()
     db.refresh(record)
     return {"message": "Attendance overridden"}
+
+
+# ---------------------------------------------------------------------------
+# Teams channel configuration (Feature 01)
+# ---------------------------------------------------------------------------
+
+def _teacher_canonical_subject(db: Session, teacher: User, subject_key: str) -> Optional[str]:
+    """Return the subject's canonical name if the teacher is assigned to any session of it."""
+    sessions = (
+        db.query(ClassSession)
+        .filter(func.lower(ClassSession.subject) == subject_key, ClassSession.teacher_name.isnot(None))
+        .all()
+    )
+    for session in sessions:
+        if _is_teacher_assigned_to_class(teacher, session):
+            return session.subject
+    return None
+
+
+def _teams_specificity_rank(channel: TeamsChannel) -> int:
+    """0 = class type + group, 1 = group override, 2 = class-type default, 3 = course-wide."""
+    if channel.class_type and channel.required_group:
+        return 0
+    if channel.required_group:
+        return 1
+    if channel.class_type:
+        return 2
+    return 3
+
+
+@app.get("/api/teacher/teams", response_model=List[TeamsChannelSummary])
+def list_teacher_teams(
+    subject: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Teams channels configured by this teacher, ordered by subject then specificity."""
+    query = db.query(TeamsChannel).filter(TeamsChannel.teacher_id == teacher.id)
+    if subject and subject.strip():
+        query = query.filter(func.lower(TeamsChannel.subject) == subject.strip().lower())
+    rows = sorted(
+        query.all(),
+        key=lambda row: (row.subject.lower(), _teams_specificity_rank(row), row.id),
+    )
+    return [_teams_summary(row) for row in rows]
+
+
+@app.put("/api/teacher/teams", response_model=TeamsChannelSummary)
+def upsert_teacher_teams(
+    payload: TeacherTeamsUpsertPayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Create or update the Teams channel for (subject, class type, group) of this teacher."""
+    canonical_subject = _teacher_canonical_subject(db, teacher, payload.subject.lower())
+    if canonical_subject is None:
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+
+    norm_class_type = payload.class_type or ""
+    norm_required_group = payload.required_group or ""
+    channel: Optional[TeamsChannel] = (
+        db.query(TeamsChannel)
+        .filter(
+            TeamsChannel.teacher_id == teacher.id,
+            TeamsChannel.subject == canonical_subject,
+            TeamsChannel.class_type == norm_class_type,
+            TeamsChannel.required_group == norm_required_group,
+        )
+        .first()
+    )
+    if channel is None:
+        channel = TeamsChannel(
+            id=str(uuid.uuid4()),
+            teacher_id=teacher.id,
+            subject=canonical_subject,
+            class_type=norm_class_type,
+            required_group=norm_required_group,
+        )
+        db.add(channel)
+
+    channel.team_code = payload.team_code
+    channel.channel_url = payload.channel_url
+    channel.note = payload.note
+    channel.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(channel)
+    return _teams_summary(channel)
+
+
+@app.delete("/api/teacher/teams/{channel_id}")
+def delete_teacher_teams(
+    channel_id: str,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Remove one of this teacher's Teams channels."""
+    channel: Optional[TeamsChannel] = db.get(TeamsChannel, channel_id)
+    if channel is None:
+        raise HTTPException(status_code=404, detail=f"Teams channel '{channel_id}' not found")
+    if channel.teacher_id != teacher.id:
+        raise HTTPException(status_code=403, detail="You can only remove your own Teams channels")
+    db.delete(channel)
+    db.commit()
+    return {"message": "Teams channel removed"}
+
+
+@app.get("/api/student/teams", response_model=List[TeamsChannelSummary])
+def list_student_teams(
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Resolved Teams channels across every subject in the student's configured schedule."""
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if not user.group:
+        return []
+
+    ensure_year_code_loaded(db, user.group)
+    sessions: List[ClassSession] = _student_sessions_query(db, user).all()
+
+    cache: Dict[str, List[TeamsChannel]] = {}
+    resolved: Dict[str, TeamsChannelSummary] = {}
+    for session in sessions:
+        channel = _resolve_teams_for_session(db, session, cache)
+        if channel is not None and channel.id not in resolved:
+            resolved[channel.id] = _teams_summary(channel)
+    return sorted(resolved.values(), key=lambda item: (item.subject.lower(), item.id))

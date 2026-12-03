@@ -1,4 +1,5 @@
 import type { ScheduleItem, StudentConfig } from '../types/student'
+import { parseTeamsSummary } from '../utils/teamsChannel'
 import {
   buildApiUrl,
   clearAuthToken,
@@ -57,6 +58,8 @@ function parseScheduleItem(raw: unknown, index: number): ScheduleItem {
     end_time,
     status,
   } = raw
+  // `teams` is optional: older responses omit it, and malformed values degrade to null.
+  const teams = parseTeamsSummary(raw.teams)
 
   if (
     typeof class_id !== 'string' ||
@@ -87,6 +90,7 @@ function parseScheduleItem(raw: unknown, index: number): ScheduleItem {
     start_time,
     end_time,
     status,
+    teams,
   }
 }
 

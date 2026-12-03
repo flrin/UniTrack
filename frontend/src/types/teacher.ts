@@ -1,3 +1,5 @@
+import type { TeamsChannelSummary } from './teams'
+
 export type TeacherClass = {
   class_id: string
   id: string
@@ -11,4 +13,5 @@ export type TeacherClass = {
   is_optional?: boolean
   start_time?: string
   end_time?: string
+  teams?: TeamsChannelSummary | null
 }

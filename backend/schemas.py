@@ -1,7 +1,62 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+TEAMS_CLASS_TYPES = {"curs": "Curs", "laborator": "Laborator", "seminar": "Seminar"}
+
+
+class TeamsChannelSummary(BaseModel):
+    id: str
+    subject: str
+    class_type: Optional[str] = None
+    required_group: Optional[str] = None
+    team_code: Optional[str] = None
+    channel_url: Optional[str] = None
+    note: Optional[str] = None
+
+
+class TeacherTeamsUpsertPayload(BaseModel):
+    subject: str = Field(..., max_length=255)
+    class_type: Optional[str] = None  # None/"" = any class type; else Curs | Laborator | Seminar
+    required_group: Optional[str] = Field(None, max_length=32)  # None/"" = all groups
+    team_code: Optional[str] = Field(None, max_length=32)
+    channel_url: Optional[str] = Field(None, max_length=512)
+    note: Optional[str] = Field(None, max_length=280)
+
+    @field_validator("subject", "required_group", "team_code", "channel_url", "note")
+    @classmethod
+    def _strip_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("subject")
+    @classmethod
+    def _subject_required(cls, value: Optional[str]) -> str:
+        if not value:
+            raise ValueError("subject must not be empty")
+        return value
+
+    @field_validator("class_type", mode="before")
+    @classmethod
+    def _normalize_class_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not str(value).strip():
+            return None
+        canonical = TEAMS_CLASS_TYPES.get(str(value).strip().lower())
+        if canonical is None:
+            raise ValueError("class_type must be one of Curs, Laborator, Seminar")
+        return canonical
+
+    @model_validator(mode="after")
+    def _require_link_and_valid_url(self):
+        if not self.team_code and not self.channel_url:
+            raise ValueError("Provide a Teams join code, a channel URL, or both")
+        if self.channel_url and not self.channel_url.lower().startswith(("https://", "http://")):
+            raise ValueError("channel_url must start with https:// or http://")
+        return self
 
 
 class StudentConfigPayload(BaseModel):
@@ -27,6 +82,7 @@ class StudentScheduleItem(BaseModel):
     start_time: datetime
     end_time: datetime
     status: str = "Pending"
+    teams: Optional[TeamsChannelSummary] = None
 
 
 class ClassSessionSchema(BaseModel):
@@ -83,6 +139,7 @@ class TeacherClassItem(BaseModel):
     is_optional: bool = False
     start_time: datetime
     end_time: datetime
+    teams: Optional[TeamsChannelSummary] = None
 
 
 class RosterStudentItem(BaseModel):

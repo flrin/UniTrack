@@ -1,4 +1,5 @@
 import type { AttendanceStatus } from './roster'
+import type { TeamsChannelSummary } from './teams'
 
 export type StudentConfig = {
   group: string
@@ -23,6 +24,8 @@ export type ScheduleItem = {
   start_time: string
   end_time: string
   status: AttendanceStatus
+  /** Resolved Teams channel for this class, or null when none is configured. */
+  teams?: TeamsChannelSummary | null
 }
 
 /** Payload of `POST /api/student/checkin` (fired every 60s during a class). */

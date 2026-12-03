@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
 import StudentRoster from '../components/StudentRoster'
+import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
+import TeamsChannelBadge from '../components/TeamsChannelBadge'
 import { useRosterPolling } from '../hooks/useRosterPolling'
 import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClient'
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
@@ -184,8 +186,16 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           <p className="intro">
             {selected.time} · {selectedGroupLabel}
           </p>
+          {selected.teams && <TeamsChannelBadge teams={selected.teams} />}
           <StudentRoster students={students} onOverride={handleOverride} />
         </section>
+      )}
+
+      {selected && (
+        <TeacherTeamsPanel
+          onChanged={() => setFetchTrigger((prev) => prev + 1)}
+          selected={selected}
+        />
       )}
     </main>
   )

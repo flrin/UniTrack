@@ -1,6 +1,8 @@
 import { buildApiUrl, getAuthToken, readErrorDetail } from './apiClient'
 import type { AttendanceStatus, RosterStudent } from '../types/roster'
 import type { TeacherClass } from '../types/teacher'
+import type { TeacherTeamsPayload, TeamsChannelSummary } from '../types/teams'
+import { parseTeamsSummary } from '../utils/teamsChannel'
 
 function getAuthHeaders(token?: string): Record<string, string> {
   const authToken = (token ?? getAuthToken() ?? '').trim()
@@ -37,7 +39,62 @@ export async function getTeacherClasses(token?: string): Promise<TeacherClass[]>
     is_optional: item.is_optional,
     start_time: item.start_time,
     end_time: item.end_time,
+    teams: parseTeamsSummary(item.teams),
   }))
+}
+
+/** Teams channels this teacher configured, optionally limited to one subject. */
+export async function getTeacherTeams(subject?: string, token?: string): Promise<TeamsChannelSummary[]> {
+  const trimmed = subject?.trim() ?? ''
+  const path = trimmed
+    ? `/api/teacher/teams?${new URLSearchParams({ subject: trimmed }).toString()}`
+    : '/api/teacher/teams'
+  const response = await fetch(buildApiUrl(path), {
+    headers: getAuthHeaders(token),
+  })
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response, 'Could not load Teams channels'))
+  }
+  const rawList = (await response.json()) as unknown
+  if (!Array.isArray(rawList)) {
+    throw new Error('Malformed Teams channels response: expected an array')
+  }
+  return rawList
+    .map((item) => parseTeamsSummary(item))
+    .filter((item): item is TeamsChannelSummary => item !== null)
+}
+
+/** Creates or updates the Teams channel for one scope (course, class type, or group). */
+export async function upsertTeacherTeams(
+  payload: TeacherTeamsPayload,
+  token?: string,
+): Promise<TeamsChannelSummary> {
+  const response = await fetch(buildApiUrl('/api/teacher/teams'), {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(token),
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response, 'Could not save Teams channel'))
+  }
+  const saved = parseTeamsSummary(await response.json())
+  if (!saved) {
+    throw new Error('Malformed Teams channel response from server.')
+  }
+  return saved
+}
+
+export async function deleteTeacherTeams(channelId: string, token?: string): Promise<void> {
+  const response = await fetch(buildApiUrl(`/api/teacher/teams/${encodeURIComponent(channelId)}`), {
+    method: 'DELETE',
+    headers: getAuthHeaders(token),
+  })
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response, 'Could not remove Teams channel'))
+  }
 }
 
 export async function getRoster(classId: string, token?: string): Promise<RosterStudent[]> {

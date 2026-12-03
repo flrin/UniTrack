@@ -3,6 +3,7 @@ import type { AttendanceStatus } from '../types/roster'
 import type { ScheduleItem } from '../types/student'
 import { getClassPhase, getTodaysClasses } from '../utils/classTime'
 import type { ClassPhase } from '../utils/classTime'
+import TeamsChannelBadge from './TeamsChannelBadge'
 import './ScheduleList.css'
 
 type AttendanceLabel = AttendanceStatus | 'Missed'
@@ -73,6 +74,7 @@ export default function ScheduleList({ items }: { items: readonly ScheduleItem[]
                 {room && <span className="schedule-room">Room {room} · </span>}
                 {item.building_name}
               </div>
+              {item.teams && <TeamsChannelBadge teams={item.teams} />}
             </div>
             <div className="schedule-statuses">
               <span className={`status-badge ${PHASE_CLASS[phase]}`}>

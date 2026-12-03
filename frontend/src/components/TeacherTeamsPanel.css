@@ -1,0 +1,81 @@
+.teams-scope-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+
+.teams-scope-option {
+  align-items: center;
+  color: #1e293b;
+  cursor: pointer;
+  display: flex;
+  font-size: 0.95rem;
+  gap: 8px;
+}
+
+.teams-saved-tag {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  color: #0369a1;
+  font-size: 0.75rem;
+  padding: 1px 8px;
+}
+
+.teams-form {
+  display: grid;
+  gap: 12px;
+  max-width: 520px;
+}
+
+.teams-field {
+  color: #64748b;
+  display: grid;
+  font-size: 0.9rem;
+  gap: 6px;
+}
+
+.teams-field input {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  color: #1e293b;
+  font: inherit;
+  padding: 10px 12px;
+}
+
+.teams-form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.teams-primary-button {
+  background: #0ea5e9;
+  border: none;
+  border-radius: 8px;
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 600;
+  padding: 10px 16px;
+}
+
+.teams-primary-button:hover:not(:disabled) {
+  background: #0284c7;
+}
+
+.teams-primary-button:disabled {
+  background: #94a3b8;
+  cursor: not-allowed;
+}
+
+.teams-panel-error {
+  color: #be123c;
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+.teams-panel-status {
+  color: #059669;
+  font-size: 0.9rem;
+  margin: 0;
+}

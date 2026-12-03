@@ -183,6 +183,24 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 }
 ```
 
+**TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
+
+```json
+{
+  "id": "uuid",
+  "teacher_id": "uuid",
+  "subject": "Interactiunea om-calculator",
+  "class_type": "",          // "" = any type; else "Curs" | "Laborator" | "Seminar"
+  "required_group": "",      // "" = any group; else "933/1" or "933"
+  "team_code": "x7k9p2q",    // Nullable when channel_url is set; at least one of the two is required
+  "channel_url": "https://teams.microsoft.com/l/channel/...", // Nullable; must start with http:// or https://
+  "note": "Use your @stud.ubbcluj.ro account", // Optional
+  "updated_at": "2026-10-30T10:00:00Z"
+}
+```
+
+Empty `class_type` and `required_group` are stored as `""` (not `NULL`) so the unique constraint `(teacher_id, subject, class_type, required_group)` holds on SQLite. The API returns them as `null`.
+
 ## API Contracts
 
 Frontend and Backend teams must adhere to these exact endpoints and payloads.
@@ -218,10 +236,13 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
     "target_lng": 23.7841,
     "start_time": "2026-10-30T08:00:00Z",
     "end_time": "2026-10-30T10:00:00Z",
-    "status": "Pending"
+    "status": "Pending",
+    "teams": null
   }
 ]
 ```
+
+`teams` is the resolved Teams channel for the class (see [§7](#7-teams-channel-ms-teams-join-code)), or `null`.
 
 ### 3. Student Geolocation Heartbeat (Fired every 60s)
 
@@ -250,7 +271,8 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
         "class_type": "Laborator",
         "is_optional": false,
         "start_time": "2026-10-30T08:00:00Z",
-        "end_time": "2026-10-30T10:00:00Z"
+        "end_time": "2026-10-30T10:00:00Z",
+        "teams": null
       }
     ]
     ```
@@ -326,11 +348,34 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
     }
     ```
 
+### 7. Teams Channel (MS Teams join code)
+
+Teachers attach a Teams join code and/or channel link to a subject, optionally narrowed by class type and/or group. Students see the resolved channel on each schedule card.
+
+* **Resolution per class (most specific wins):** Only channels whose teacher is assigned to the class (same teacher-name matching as the roster) are considered. Then the rank is: `class_type` + `required_group` (0) → `required_group` only, i.e. group override (1) → `class_type` only (2) → course-wide (3). A group override applies to every class type of that group. Ties break on row `id`.
+* **`GET /api/teacher/teams`** (optional query `?subject=`)
+  * **Headers:** `Authorization: Bearer <token>` (teacher only)
+  * **Response (200 OK):** `[{"id": "uuid", "subject": "...", "class_type": null, "required_group": null, "team_code": "x7k9p2q", "channel_url": null, "note": null}]`, the caller's own channels sorted by subject, then specificity.
+* **`PUT /api/teacher/teams`** (upsert on `(teacher, subject, class_type, required_group)`)
+  * **Headers:** `Authorization: Bearer <token>` (teacher only)
+  * **Payload:** `{"subject": "...", "class_type": null, "required_group": null, "team_code": "x7k9p2q", "channel_url": null, "note": null}`. `class_type` must be `Curs`, `Laborator`, `Seminar`, or `null`. At least one of `team_code` / `channel_url` is required (422 otherwise). `channel_url` must start with `http://` or `https://` (422 otherwise).
+  * **Errors:** `403 "You do not teach this subject"` when the teacher is not assigned to the subject.
+  * **Response (200 OK):** the saved channel (same shape as above).
+* **`DELETE /api/teacher/teams/{channel_id}`**
+  * **Headers:** `Authorization: Bearer <token>` (teacher only, owner only)
+  * **Errors:** `404` unknown id; `403 "You can only remove your own Teams channels"`.
+  * **Response (200 OK):** `{"message": "Teams channel removed"}`
+* **`GET /api/student/teams`**
+  * **Headers:** `Authorization: Bearer <token>` (student)
+  * **Backend Logic:** Distinct channels resolved for the student's sessions, sorted by subject then id. Returns `[]` when the student has no group.
+* **Embedded field:** `GET /api/student/schedule` and `GET /api/teacher/classes` add `teams` (summary or `null`) to each class. Resolution is cached per request, so the endpoints do not issue one lookup per class.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
-* **Schedule Display (`ScheduleList`):** Fetches a 7-day rolling window via `GET /api/student/schedule?date=<YYYY-MM-DD>&days=7`, renders today's classes with inline classroom codes (`Room DC508 · ...`) and mapped `class_type` tags (`Curs`→`Lecture`, `Laborator`→`Lab`, `Seminar`→`Seminar`), and reflects backend `Present` (green) and `Left Early` (red) statuses.
+* **Schedule Display (`ScheduleList`):** Fetches a 7-day rolling window via `GET /api/student/schedule?date=<YYYY-MM-DD>&days=7`, renders today's classes with inline classroom codes (`Room DC508 · ...`) and mapped `class_type` tags (`Curs`→`Lecture`, `Laborator`→`Lab`, `Seminar`→`Seminar`), and reflects backend `Present` (green) and `Left Early` (red) statuses. When a Teams channel resolves for the class, the card shows an MS Teams badge with a **Copy Code** button and an **Open Channel** link (`TeamsChannelBadge`).
 * **Map & Heartbeat (`DashboardPage`, `useAttendanceHeartbeat`, `MapView`):** Polls GPS only while a class window is active (immediate check-in + 60-second cadence), sends `POST /api/student/checkin`, and shares each successful GPS fix along with the active/next class's target coordinates with `MapView`. Missing credentials and HTTP/request errors remain visible as alerts.
+* **Teacher Teams Panel (`TeacherPage`, `TeacherTeamsPanel`):** Below the roster, the teacher picks a scope for the selected class's subject (all classes, this class type, or this group when the class is not a lecture) and saves a join code and/or link via `PUT /api/teacher/teams`. An existing channel for that scope prefills the form; **Remove** calls `DELETE /api/teacher/teams/{channel_id}`. Saving reloads the class list so the student-facing badge updates.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Use standard Tailwind CSS classes and keep the interface consistent across student and teacher flows.
