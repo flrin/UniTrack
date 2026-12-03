@@ -3,29 +3,17 @@ import './App.css'
 import StudentConfigForm from './components/StudentConfigForm'
 import DashboardPage from './pages/DashboardPage'
 import TeacherPage from './pages/TeacherPage'
+import { isTeacherViewLocation } from './services/apiClient'
 import { clearStudentConfig, getSavedStudentConfig } from './services/studentService'
 import type { StudentConfig } from './types/student'
 
-function isTeacherPath(): boolean {
-  if (typeof window === 'undefined') return false
-  const path = window.location.pathname
-  const hash = window.location.hash
-  const search = new URLSearchParams(window.location.search)
-  return (
-    path.startsWith('/teacher') ||
-    hash.startsWith('#teacher') ||
-    search.get('view') === 'teacher' ||
-    search.get('role') === 'teacher'
-  )
-}
-
 function App() {
-  const [isTeacherView, setIsTeacherView] = useState(isTeacherPath)
+  const [isTeacherView, setIsTeacherView] = useState(isTeacherViewLocation)
   const [config, setConfig] = useState<StudentConfig | null>(getSavedStudentConfig)
 
   useEffect(() => {
     const handlePopState = () => {
-      setIsTeacherView(isTeacherPath())
+      setIsTeacherView(isTeacherViewLocation())
     }
     window.addEventListener('popstate', handlePopState)
     window.addEventListener('hashchange', handlePopState)
@@ -58,7 +46,7 @@ function App() {
   if (isTeacherView) {
     return (
       <TeacherPage
-        onLogout={handleLogout}
+        onLogout={navigateToStudent}
         onSwitchToStudent={navigateToStudent}
       />
     )
