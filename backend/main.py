@@ -12,7 +12,7 @@ from typing import Dict, List, Literal, Optional, Set, Tuple
 import httpx
 from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -27,6 +27,26 @@ from lab_matrix import (
     recalculate_milestone,
     record_milestone_grade,
 )
+from lab_queue import (
+    ACTIVE_STATUSES,
+    RECENT_DONE_LIMIT,
+    RECENT_SAMPLE_LIMIT,
+    VISIT_CHECKIN_WINDOW_MINUTES,
+    average_grading_seconds,
+    estimate_wait_minutes,
+    grading_duration_seconds,
+    is_within_presence_window,
+    next_position_order,
+    remaining_current_seconds,
+)
+from schemas import (
+    LabQueueSnapshot,
+    QueueGradePayload,
+    QueueJoinPayload,
+    QueueTicketItem,
+    VisitingCheckinResult,
+    VisitingLabItem,
+)
 from models import (
     AttendanceRecord,
     BonusPointEntry,
@@ -36,6 +56,7 @@ from models import (
     FacultyAnnouncement,
     LabCheckpointGrade,
     LabMilestoneDefinition,
+    LabQueueTicket,
     SessionBroadcast,
     StoredFile,
     TeamsChannel,
@@ -130,6 +151,21 @@ from utils import (
 )
 
 Base.metadata.create_all(bind=engine)
+
+
+def _add_missing_columns() -> None:
+    """create_all only creates new tables. Adds the column feature 09 added to an existing attendance_records table."""
+    from sqlalchemy import inspect as sa_inspect, text
+
+    columns = {column["name"] for column in sa_inspect(engine).get_columns("attendance_records")}
+    if "is_makeup_visit" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE attendance_records ADD COLUMN is_makeup_visit BOOLEAN NOT NULL DEFAULT FALSE")
+            )
+
+
+_add_missing_columns()
 
 logger = logging.getLogger(__name__)
 
@@ -503,6 +539,7 @@ def get_student_schedule(
             .filter(
                 AttendanceRecord.user_id == user_id,
                 AttendanceRecord.class_session_id == session.id,
+                AttendanceRecord.is_makeup_visit.is_(False),
             )
             .first()
         )
@@ -911,6 +948,7 @@ def get_teacher_roster(
                     last_seen_seconds_ago=last_seen_seconds_ago,
                     session_bonus_points=session_totals.get(student.id, 0.0),
                     subject_activity_total=subject_totals.get(student.id, 0.0),
+                    is_visitor=bool(rec.is_makeup_visit),
                 )
             )
 
@@ -1689,6 +1727,11 @@ def _can_view_file(db: Session, user: User, stored: StoredFile) -> bool:
     """
     if stored.uploader_id == user.id:
         return True
+    # A lab ticket's attachment is visible to the teacher of that lab.
+    for ticket in db.query(LabQueueTicket).filter(LabQueueTicket.attachment_file_id == stored.id).all():
+        session = db.get(ClassSession, ticket.class_session_id)
+        if user.role == "teacher" and session is not None and _is_teacher_assigned_to_class(user, session):
+            return True
     references = db.query(CourseResource).filter(CourseResource.stored_file_id == stored.id).all()
     return any(_user_can_access_subject(db, user, resource.subject) for resource in references)
 
@@ -1865,6 +1908,7 @@ def create_session_resource(
                 AttendanceRecord.user_id == user.id,
                 AttendanceRecord.class_session_id.in_(sibling_ids),
                 AttendanceRecord.status == "Present",
+                AttendanceRecord.is_makeup_visit.is_(False),
             )
             .first()
             is not None
@@ -2626,6 +2670,594 @@ def get_student_lab_progress(
     return items
 
 
+# ---------------------------------------------------------------------------
+# Visiting labs and the lab demo queue (feature 09)
+# ---------------------------------------------------------------------------
+
+
+def verify_student_present_in_session(
+    db: Session,
+    student: User,
+    class_session_id: str,
+    allow_makeup_visit: bool = False,
+) -> AttendanceRecord:
+    """Shared presence check, reused by polls and Q&A (features 10 and 11).
+
+    The student must be "Present" and either have a heartbeat in the last 120 seconds or be teacher-overridden.
+    Sibling sessions count. Visiting-lab records count only when `allow_makeup_visit` is True.
+    """
+    session = db.get(ClassSession, class_session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_session_id}' not found")
+    query = db.query(AttendanceRecord).filter(
+        AttendanceRecord.user_id == student.id,
+        AttendanceRecord.class_session_id.in_(get_sibling_session_ids(db, session)),
+    )
+    if not allow_makeup_visit:
+        query = query.filter(AttendanceRecord.is_makeup_visit.is_(False))
+
+    now = datetime.now(timezone.utc)
+    for record in query.all():
+        if record.status != "Present":
+            continue
+        if record.override:
+            return record
+        seconds_ago = (
+            (now - ensure_utc(record.last_seen_at)).total_seconds() if record.last_seen_at else None
+        )
+        if is_within_presence_window(seconds_ago):
+            return record
+    raise HTTPException(status_code=403, detail="You must be checked in as Present to join this lab")
+
+
+def _student_subject_keys(db: Session, student: User) -> Set[str]:
+    """Subjects of the student's home schedule and chosen electives, normalized for comparison."""
+    keys = {subject_key(s.subject) for s in _student_sessions_query(db, student).all()}
+    keys.update(subject_key(name) for name in (student.optionals or []) if name and name.strip())
+    return keys
+
+
+def _require_lab_session(session: ClassSession) -> None:
+    if normalize_class_type(session.class_type) != "Laborator":
+        raise HTTPException(status_code=400, detail="The lab queue is only available for lab sessions")
+
+
+def _canonical_lab_session(db: Session, class_id: str) -> Tuple[ClassSession, str]:
+    session = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    _require_lab_session(session)
+    return session, canonical_session_id(db, session)
+
+
+def _lab_running(session: ClassSession, state, now: datetime) -> bool:
+    """Inside the window from 15 minutes before the (effective) start until the end."""
+    start, end = effective_times(session, state)
+    return ensure_utc(start) - timedelta(minutes=VISIT_CHECKIN_WINDOW_MINUTES) <= now < ensure_utc(end)
+
+
+@app.get("/api/student/visiting-labs", response_model=List[VisitingLabItem])
+def get_visiting_labs(
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Running labs of the student's subjects in other groups, which they may visit to demo past milestones."""
+    subject_keys = _student_subject_keys(db, student)
+    if not subject_keys:
+        return []
+    now = datetime.now(timezone.utc)
+    candidates = (
+        db.query(ClassSession)
+        .filter(func.lower(func.trim(ClassSession.subject)).in_(sorted(subject_keys)))
+        .order_by(ClassSession.start_time)
+        .all()
+    )
+    items: List[VisitingLabItem] = []
+    for session in candidates:
+        if normalize_class_type(session.class_type) != "Laborator" or _student_matches_session(student, session):
+            continue
+        state = effective_state(db, session)
+        if state.is_cancelled or not _lab_running(session, state, now):
+            continue
+        start, end = effective_times(session, state)
+        checked_in = (
+            db.query(AttendanceRecord.id)
+            .filter(
+                AttendanceRecord.user_id == student.id,
+                AttendanceRecord.class_session_id.in_(get_sibling_session_ids(db, session)),
+                AttendanceRecord.is_makeup_visit.is_(True),
+            )
+            .first()
+            is not None
+        )
+        items.append(
+            VisitingLabItem(
+                class_id=session.id,
+                subject=session.subject,
+                group=session.required_group,
+                time=f"{fmt_time(ensure_utc(start))} - {fmt_time(ensure_utc(end))}",
+                room=state.room,
+                building_name=state.building_name,
+                target_lat=state.target_lat,
+                target_lng=state.target_lng,
+                already_checked_in=checked_in,
+            )
+        )
+    return items
+
+
+@app.post("/api/student/visiting-checkin", response_model=VisitingCheckinResult)
+def visiting_checkin(
+    payload: CheckInPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """All-or-nothing GPS check-in to a lab of another group. Outside the room nothing is recorded."""
+    session: Optional[ClassSession] = db.get(ClassSession, payload.class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{payload.class_id}' not found")
+    _require_lab_session(session)
+    if subject_key(session.subject) not in _student_subject_keys(db, student):
+        raise HTTPException(status_code=403, detail="This subject is not in your schedule")
+    if _student_matches_session(student, session):
+        raise HTTPException(status_code=409, detail="This is your own lab group. Use the regular check-in.")
+
+    state = effective_state(db, session)
+    now = datetime.now(timezone.utc)
+    if state.is_cancelled:
+        raise HTTPException(status_code=409, detail="This lab has been cancelled")
+    if not _lab_running(session, state, now):
+        raise HTTPException(status_code=409, detail="This lab is not running right now")
+
+    distance_m = calculate_distance(
+        payload.user_lat, payload.user_lng,
+        state.target_lat, state.target_lng,
+    )
+    radius = session.radius_meters or 100.0
+    if distance_m > radius:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": "You must be inside the visiting lab room to check in",
+                "distance_meters": int(round(distance_m)),
+                "radius_meters": radius,
+            },
+        )
+
+    canonical = canonical_session_id(db, session)
+    record: Optional[AttendanceRecord] = (
+        db.query(AttendanceRecord)
+        .filter(
+            AttendanceRecord.user_id == student.id,
+            AttendanceRecord.class_session_id == canonical,
+            AttendanceRecord.is_makeup_visit.is_(True),
+        )
+        .first()
+    )
+    if record is None:
+        record = AttendanceRecord(
+            id=str(uuid.uuid4()),
+            user_id=student.id,
+            class_session_id=canonical,
+            status="Present",
+            check_in_time=now,
+            last_seen_at=now,
+            override=False,
+            is_makeup_visit=True,
+        )
+        db.add(record)
+    else:
+        record.last_seen_at = now
+        if not record.override:
+            record.status = "Present"
+    db.commit()
+    return VisitingCheckinResult(status=record.status, distance_meters=round(distance_m, 2))
+
+
+def _queue_viewer(db: Session, user_id: str) -> User:
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if user.role not in ("teacher", "student"):
+        raise HTTPException(status_code=403, detail="Only students and teachers can view the lab queue")
+    return user
+
+
+def _can_view_queue(db: Session, viewer: User, session: ClassSession) -> bool:
+    if viewer.role == "teacher":
+        return _is_teacher_assigned_to_class(viewer, session)
+    if _student_matches_session(viewer, session):
+        return True
+    return (
+        db.query(AttendanceRecord.id)
+        .filter(
+            AttendanceRecord.user_id == viewer.id,
+            AttendanceRecord.class_session_id.in_(get_sibling_session_ids(db, session)),
+        )
+        .first()
+        is not None
+    )
+
+
+def _queue_item(
+    db: Session,
+    viewer: User,
+    ticket: LabQueueTicket,
+    position: Optional[int] = None,
+    wait: Optional[int] = None,
+) -> QueueTicketItem:
+    """Students see only their own identity and note. Teachers see every ticket."""
+    mine = ticket.student_id == viewer.id
+    reveal = viewer.role == "teacher" or mine
+    student = db.get(User, ticket.student_id)
+    milestone = db.get(LabMilestoneDefinition, ticket.milestone_id) if ticket.milestone_id else None
+    stored = db.get(StoredFile, ticket.attachment_file_id) if ticket.attachment_file_id else None
+    return QueueTicketItem(
+        id=ticket.id,
+        class_session_id=ticket.class_session_id,
+        status=ticket.status,
+        is_mine=mine,
+        is_makeup_visit=bool(ticket.is_makeup_visit),
+        student_id=ticket.student_id if reveal else None,
+        student_name=student.name if student and reveal else None,
+        student_group=(student.group or "") if student and reveal else None,
+        note=ticket.note if reveal else None,
+        milestone_id=ticket.milestone_id,
+        milestone_title=milestone.title if milestone else None,
+        attachment_file_id=ticket.attachment_file_id if reveal else None,
+        attachment_download_url=f"/api/files/{stored.id}" if stored and reveal else None,
+        queue_position=position,
+        estimated_wait_minutes=wait,
+        deferred_count=ticket.deferred_count or 0,
+        joined_at=ensure_utc(ticket.joined_at),
+        called_at=ensure_utc(ticket.called_at) if ticket.called_at else None,
+        completed_at=ensure_utc(ticket.completed_at) if ticket.completed_at else None,
+    )
+
+
+def _queue_snapshot(db: Session, viewer: User, canonical: str) -> LabQueueSnapshot:
+    now = datetime.now(timezone.utc)
+    tickets: List[LabQueueTicket] = (
+        db.query(LabQueueTicket).filter(LabQueueTicket.class_session_id == canonical).all()
+    )
+    waiting = sorted((t for t in tickets if t.status == "waiting"), key=lambda t: t.position_order)
+    grading = sorted(
+        (t for t in tickets if t.status == "grading"),
+        key=lambda t: t.called_at or t.joined_at,
+    )
+    done = sorted(
+        (t for t in tickets if t.status == "done"),
+        key=lambda t: t.completed_at or t.joined_at,
+        reverse=True,
+    )
+
+    samples = [grading_duration_seconds(t.called_at, t.completed_at) for t in done[:RECENT_SAMPLE_LIMIT]]
+    average = average_grading_seconds(s for s in samples if s is not None)
+    current_ticket = grading[0] if grading else None
+    remaining = (
+        remaining_current_seconds(ensure_utc(current_ticket.called_at), now, average)
+        if current_ticket is not None and current_ticket.called_at is not None
+        else None
+    )
+
+    current_item = _queue_item(db, viewer, current_ticket, wait=0) if current_ticket is not None else None
+    waiting_items = [
+        _queue_item(
+            db,
+            viewer,
+            ticket,
+            position=index + 1,
+            wait=estimate_wait_minutes(index, average, remaining),
+        )
+        for index, ticket in enumerate(waiting)
+    ]
+    recent_done = [_queue_item(db, viewer, ticket) for ticket in done[:RECENT_DONE_LIMIT]]
+    my_ticket = next((item for item in [current_item, *waiting_items] if item and item.is_mine), None)
+    return LabQueueSnapshot(
+        class_id=canonical,
+        current_grading=current_item,
+        waiting=waiting_items,
+        recent_done=recent_done,
+        avg_minutes_per_student=round(average / 60.0, 1),
+        my_ticket=my_ticket,
+    )
+
+
+def _publish_queue_updated(
+    db: Session,
+    canonical: str,
+    user_ids: Tuple[str, ...] = (),
+    extra: Optional[Dict[str, str]] = None,
+) -> None:
+    """Call after commit. Session subscribers refetch the queue; `user_ids` also get the event directly."""
+    grading_id = (
+        db.query(LabQueueTicket.id)
+        .filter(LabQueueTicket.class_session_id == canonical, LabQueueTicket.status == "grading")
+        .order_by(LabQueueTicket.called_at)
+        .first()
+    )
+    waiting_count = (
+        db.query(func.count(LabQueueTicket.id))
+        .filter(LabQueueTicket.class_session_id == canonical, LabQueueTicket.status == "waiting")
+        .scalar()
+        or 0
+    )
+    payload: Dict[str, object] = {
+        "grading_ticket_id": grading_id[0] if grading_id else None,
+        "waiting_count": int(waiting_count),
+    }
+    if extra:
+        payload.update(extra)
+    ws_manager.publish_threadsafe(
+        make_envelope("queue.updated", canonical, payload),
+        user_ids=user_ids,
+        class_ids=[canonical],
+    )
+
+
+@app.get("/api/queue/{class_id}", response_model=LabQueueSnapshot)
+def get_lab_queue(
+    class_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    viewer = _queue_viewer(db, user_id)
+    session, canonical = _canonical_lab_session(db, class_id)
+    if not _can_view_queue(db, viewer, session):
+        raise HTTPException(status_code=403, detail="You cannot view this lab queue")
+    return _queue_snapshot(db, viewer, canonical)
+
+
+@app.post("/api/queue/{class_id}/join", response_model=LabQueueSnapshot, status_code=201)
+def join_lab_queue(
+    class_id: str,
+    payload: QueueJoinPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    session, canonical = _canonical_lab_session(db, class_id)
+    verify_student_present_in_session(db, student, class_id, allow_makeup_visit=True)
+
+    if payload.milestone_id:
+        milestone = db.get(LabMilestoneDefinition, payload.milestone_id)
+        if milestone is None or subject_key(milestone.subject) != subject_key(session.subject):
+            raise HTTPException(status_code=422, detail="Choose a milestone of this lab's subject")
+    if payload.attachment_file_id:
+        stored = db.get(StoredFile, payload.attachment_file_id)
+        if stored is None:
+            raise HTTPException(status_code=422, detail="Uploaded file not found")
+        if stored.uploader_id != student.id:
+            raise HTTPException(status_code=403, detail="You can only attach files you uploaded")
+
+    already_queued = (
+        db.query(LabQueueTicket.id)
+        .filter(
+            LabQueueTicket.class_session_id == canonical,
+            LabQueueTicket.student_id == student.id,
+            LabQueueTicket.status.in_(ACTIVE_STATUSES),
+        )
+        .first()
+    )
+    if already_queued is not None:
+        raise HTTPException(status_code=409, detail="You are already in the queue")
+
+    is_makeup = not _student_matches_session(student, session)
+    # position_order is unique per session. A race on join is retried once, then reported as a conflict.
+    for attempt in range(2):
+        max_order = (
+            db.query(func.max(LabQueueTicket.position_order))
+            .filter(LabQueueTicket.class_session_id == canonical)
+            .scalar()
+        )
+        db.add(
+            LabQueueTicket(
+                id=str(uuid.uuid4()),
+                class_session_id=canonical,
+                student_id=student.id,
+                milestone_id=payload.milestone_id,
+                note=payload.note,
+                attachment_file_id=payload.attachment_file_id,
+                is_makeup_visit=is_makeup,
+                status="waiting",
+                position_order=next_position_order(max_order),
+                deferred_count=0,
+                joined_at=datetime.now(timezone.utc),
+            )
+        )
+        try:
+            db.commit()
+            break
+        except IntegrityError:
+            db.rollback()
+            if attempt == 1:
+                raise HTTPException(status_code=409, detail="The queue changed while you joined. Try again.")
+
+    _publish_queue_updated(db, canonical)
+    return _queue_snapshot(db, student, canonical)
+
+
+@app.delete("/api/queue/tickets/{ticket_id}")
+def cancel_queue_ticket(
+    ticket_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """A student leaves the queue. Only a waiting ticket can be cancelled."""
+    ticket: Optional[LabQueueTicket] = db.get(LabQueueTicket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"Queue ticket '{ticket_id}' not found")
+    if ticket.student_id != user_id:
+        raise HTTPException(status_code=403, detail="You can only leave your own ticket")
+    if ticket.status != "waiting":
+        raise HTTPException(status_code=409, detail="Only a waiting ticket can be cancelled")
+    ticket.status = "cancelled"
+    db.commit()
+    _publish_queue_updated(db, ticket.class_session_id)
+    return {"status": "cancelled", "ticket_id": ticket_id}
+
+
+def _teacher_lab_session(db: Session, teacher: User, class_id: str) -> Tuple[ClassSession, str]:
+    session, canonical = _canonical_lab_session(db, class_id)
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You do not teach this class")
+    return session, canonical
+
+
+def _teacher_ticket(db: Session, teacher: User, ticket_id: str) -> Tuple[LabQueueTicket, ClassSession]:
+    ticket: Optional[LabQueueTicket] = db.get(LabQueueTicket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"Queue ticket '{ticket_id}' not found")
+    session: Optional[ClassSession] = db.get(ClassSession, ticket.class_session_id)
+    if session is None or not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You do not teach this class")
+    return ticket, session
+
+
+def _apply_queue_grade(
+    db: Session,
+    teacher: User,
+    session: ClassSession,
+    ticket: LabQueueTicket,
+    payload: QueueGradePayload,
+) -> None:
+    """Writes the grade into the lab matrix (feature 08). Validates everything before the cell changes."""
+    milestone_id = payload.milestone_id or ticket.milestone_id
+    if not milestone_id:
+        raise HTTPException(status_code=422, detail="Choose a milestone to grade in the lab matrix")
+    milestone = db.get(LabMilestoneDefinition, milestone_id)
+    if milestone is None:
+        raise HTTPException(status_code=404, detail=f"Milestone '{milestone_id}' not found")
+    if subject_key(milestone.subject) != subject_key(session.subject):
+        raise HTTPException(status_code=422, detail="This milestone belongs to another subject")
+    if payload.raw_score is not None and payload.raw_score > milestone.max_points:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Raw score cannot exceed the milestone maximum of {milestone.max_points}",
+        )
+    submitted_week = payload.submitted_week
+    if submitted_week is None and payload.raw_score is not None:
+        submitted_week = _current_teaching_week()
+    record_milestone_grade(
+        db,
+        milestone,
+        ticket.student_id,
+        graded_by_teacher_id=teacher.id,
+        status=payload.status,
+        raw_score=payload.raw_score,
+        submitted_week=submitted_week,
+        penalty_waived=payload.penalty_waived,
+        manual_penalty=payload.manual_penalty,
+        feedback=(payload.feedback or "").strip() or None,
+        class_session_id=ticket.class_session_id,
+    )
+
+
+def _current_grading_ticket(db: Session, canonical: str) -> Optional[LabQueueTicket]:
+    return (
+        db.query(LabQueueTicket)
+        .filter(LabQueueTicket.class_session_id == canonical, LabQueueTicket.status == "grading")
+        .order_by(LabQueueTicket.called_at, LabQueueTicket.position_order)
+        .first()
+    )
+
+
+@app.post("/api/teacher/queue/{class_id}/next", response_model=LabQueueSnapshot)
+def call_next_ticket(
+    class_id: str,
+    payload: Optional[QueueGradePayload] = None,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Completes the student being graded (optionally grading them) and calls the next waiting student.
+
+    Nothing skips a student automatically. Use `defer` to send someone to the back.
+    """
+    session, canonical = _teacher_lab_session(db, teacher, class_id)
+    now = datetime.now(timezone.utc)
+    current = _current_grading_ticket(db, canonical)
+    if payload is not None:
+        if current is None:
+            raise HTTPException(status_code=409, detail="No student is being graded right now")
+        _apply_queue_grade(db, teacher, session, current, payload)
+    if current is not None:
+        current.status = "done"
+        current.completed_at = now
+
+    upcoming = (
+        db.query(LabQueueTicket)
+        .filter(LabQueueTicket.class_session_id == canonical, LabQueueTicket.status == "waiting")
+        .order_by(LabQueueTicket.position_order)
+        .first()
+    )
+    if upcoming is not None:
+        upcoming.status = "grading"
+        upcoming.called_at = now
+    db.commit()
+
+    _publish_queue_updated(db, canonical)
+    if upcoming is not None:
+        ws_manager.publish_threadsafe(
+            make_envelope(
+                "queue.called",
+                canonical,
+                {"ticket_id": upcoming.id, "class_session_id": canonical, "subject": session.subject},
+            ),
+            user_ids=[upcoming.student_id],
+        )
+    return _queue_snapshot(db, teacher, canonical)
+
+
+@app.post("/api/teacher/queue/tickets/{ticket_id}/defer", response_model=LabQueueSnapshot)
+def defer_queue_ticket(
+    ticket_id: str,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Sends a waiting or grading student to the back of the queue. Explicit teacher action only."""
+    ticket, _session = _teacher_ticket(db, teacher, ticket_id)
+    if ticket.status not in ("waiting", "grading"):
+        raise HTTPException(status_code=409, detail="Only a waiting or grading ticket can be sent to the back")
+    max_order = (
+        db.query(func.max(LabQueueTicket.position_order))
+        .filter(LabQueueTicket.class_session_id == ticket.class_session_id)
+        .scalar()
+    )
+    ticket.position_order = next_position_order(max_order)
+    ticket.status = "waiting"
+    ticket.called_at = None
+    ticket.deferred_count = (ticket.deferred_count or 0) + 1
+    db.commit()
+
+    _publish_queue_updated(
+        db,
+        ticket.class_session_id,
+        user_ids=(ticket.student_id,),
+        extra={"deferred_ticket_id": ticket.id},
+    )
+    return _queue_snapshot(db, teacher, ticket.class_session_id)
+
+
+@app.post("/api/teacher/queue/tickets/{ticket_id}/complete", response_model=LabQueueSnapshot)
+def complete_queue_ticket(
+    ticket_id: str,
+    payload: Optional[QueueGradePayload] = None,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Finishes a ticket without calling the next student (end of lab, or a break)."""
+    ticket, session = _teacher_ticket(db, teacher, ticket_id)
+    if ticket.status not in ("waiting", "grading"):
+        raise HTTPException(status_code=409, detail="This ticket is already finished")
+    if payload is not None:
+        _apply_queue_grade(db, teacher, session, ticket, payload)
+    ticket.status = "done"
+    ticket.completed_at = datetime.now(timezone.utc)
+    db.commit()
+
+    _publish_queue_updated(db, ticket.class_session_id)
+    return _queue_snapshot(db, teacher, ticket.class_session_id)
+
+
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.
 # Close codes: 4001 unauthorized, 4003 not allowed to subscribe to this class.
 
@@ -2669,7 +3301,10 @@ async def ws_session(
     elif user.role == "teacher":
         allowed = _is_teacher_assigned_to_class(user, session)
     else:
-        allowed = _student_matches_session(user, session)
+        # A visiting student (feature 09) has an attendance record for this lab, so they may follow its queue live.
+        allowed = _student_matches_session(user, session) or (
+            session is not None and _can_view_queue(db, user, session)
+        )
     canonical = canonical_session_id(db, session) if allowed and session is not None else None
     db.close()
 

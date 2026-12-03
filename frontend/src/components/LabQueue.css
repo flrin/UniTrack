@@ -1,0 +1,198 @@
+/* Lab demo & grading queue (feature 09). Clean Light Blue tokens, no Tailwind, no dark: selectors. */
+
+.lab-queue-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #1e293b;
+}
+
+.lab-queue-select,
+.lab-queue-join label,
+.lab-queue-grade label,
+.lab-queue-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.lab-queue-select select,
+.lab-queue-join select,
+.lab-queue-join textarea,
+.lab-queue-grade select,
+.lab-queue-grade input[type='number'],
+.lab-queue-grade input[type='text'] {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 14px;
+  font-family: inherit;
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.lab-queue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: #475569;
+}
+
+.lab-queue-count {
+  font-size: 13px;
+  color: #64748b;
+}
+
+.lab-queue-hint {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.lab-queue-note {
+  color: #475569;
+  font-style: italic;
+}
+
+.lab-queue-callout {
+  padding: 12px 14px;
+  border: 1px solid #bae6fd;
+  border-radius: 12px;
+  background: #f0f9ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.lab-queue-callout p {
+  margin: 0;
+  font-size: 14px;
+  color: #0369a1;
+}
+
+.lab-queue-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lab-queue-now {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.lab-queue-ticket {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #bae6fd;
+  background: #f0f9ff;
+  color: #0369a1;
+  font-size: 14px;
+}
+
+.lab-queue-ticket--grading {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.lab-queue-position {
+  font-size: 16px;
+}
+
+.lab-queue-join {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #f8fafc;
+}
+
+.lab-queue-join textarea {
+  resize: vertical;
+}
+
+.lab-queue-now-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #bae6fd;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 7%);
+}
+
+.lab-queue-now-card h3,
+.lab-queue-waiting h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #0369a1;
+}
+
+.lab-queue-now-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.lab-queue-grade {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.lab-queue-grade .lab-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+}
+
+.lab-queue-grade .lab-queue-feedback {
+  grid-column: 1 / -1;
+}
+
+.lab-queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.lab-queue-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.lab-queue-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 11px;
+  font-weight: 600;
+}

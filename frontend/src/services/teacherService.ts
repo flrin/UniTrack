@@ -123,6 +123,7 @@ export async function getRoster(classId: string, token?: string): Promise<Roster
     last_seen_seconds_ago: item.last_seen_seconds_ago ?? null,
     session_bonus_points: typeof item.session_bonus_points === 'number' ? item.session_bonus_points : 0,
     subject_activity_total: typeof item.subject_activity_total === 'number' ? item.subject_activity_total : 0,
+    is_visitor: item.is_visitor === true,
   }))
 }
 

@@ -13,4 +13,6 @@ export interface RosterStudent {
   session_bonus_points?: number
   /** Semester bonus points for this subject (feature 07). */
   subject_activity_total?: number
+  /** Checked in through a visiting lab from another group (feature 09). */
+  is_visitor?: boolean
 }
