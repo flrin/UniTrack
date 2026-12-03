@@ -61,6 +61,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `GOOGLE_MAPS_API_KEY` | Optional API key for Google Maps Geocoding API (`GOOGLE_GEOCODING_API_KEY` / `GOOGLE_API_KEY` also accepted; falls back to campus coordinates if unset). Also enables Distance Matrix travel times (walking and transit) for commute alerts; without it commute alerts use a heuristic | *None* (uses campus-building fallback logic) |
 | `SCRAPE_ALL_ROOM_TIMETABLES` | Set to `0` to skip per-room timetable scraping during `POST /api/schedule/refresh` and `POST /api/rooms/sync` (tests set `0`) | `1` |
 | `COMMUTE_BUFFER_MINUTES` | Extra minutes added to each commute's travel time when computing `leave_by_time` in `GET /api/student/commutes` (the `buffer_minutes` query parameter overrides it, 0–60) | `5` |
+| `PUBLIC_API_BASE_URL` | Optional public origin of the API, used to build the copyable `.ics` feed URL and its `webcal://` twin (feature 15). Without it, the request's own base URL is used | *None* (the request's base URL) |
 | `NEWS_REFRESH_MINUTES` | Background refresh interval for faculty announcements from cs.ubbcluj.ro. The job runs once at startup and then on this interval; `0` disables it (`POST /api/news/refresh` still works; tests set `0`) | `120` |
 | `UPLOAD_DIR` | Folder for uploaded class materials. It is created on first use and is git-ignored (`backend/uploads/`). | `backend/uploads` |
 | `MAX_UPLOAD_MB` | Largest accepted upload in megabytes. Bigger files get `413`. | `15` |
@@ -108,6 +109,7 @@ A role-based web application for automated university attendance using HTML5 Geo
     ├── database.py          # SQLAlchemy engine, session management, and Base
     ├── models.py            # SQLAlchemy ORM models (User, ClassSession, AttendanceRecord)
     ├── room_availability.py # Free-room computation from weekly room templates (feature 02)
+    ├── calendar_feed.py     # RFC 5545 serializer for the live .ics feed (feature 15)
     ├── schemas.py           # Pydantic request/response schemas
     ├── utils.py             # Haversine distance, group parsing, academic calendar & dynamic URL builders
     ├── scraper.py           # On-demand & full-semester HTML/PDF parsing, geocoding, and seeding
@@ -159,7 +161,8 @@ Do not invent fields. Use these exact structures for database rows and frontend 
   "name": "John Doe",
   "role": "student", 
   "group": "933/1",       // Includes semi-group (e.g., 933/1 or 933/2)
-  "optionals": ["Cloud Computing", "Machine Learning"] // Array of chosen electives
+  "optionals": ["Cloud Computing", "Machine Learning"], // Array of chosen electives
+  "calendar_token": "k3Jw_Qx9aPZ-...", // Secret .ics feed token, nullable until first use (feature 15). Never the login UUID; only the owner sees it
 }
 ```
 
@@ -901,6 +904,18 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Student UI ("Office hours" card):** a teacher directory with search, 15-minute slot chips grouped by day (booked slots are greyed out), an agenda box, and "My upcoming consultations" with **Download Invite (.ics)** and **Cancel**.
 * **Teacher UI ("Office hours" card):** a publishing form (day, times, room or meeting link, notes), the weekly blocks with **Pause block**, and the booked consultations with **Download .ics** and **Cancel with reason**.
 
+### 21. Live Calendar Subscription (`.ics` Feed)
+
+* **Token (`GET /api/calendar/token`, any signed-in user):** returns `{calendar_token, feed_url, webcal_url}`. The token is created on first use with `secrets.token_urlsafe(32)` and stored in `User.calendar_token`, separate from the login UUID, so a shared URL never grants API access. `feed_url` is `{base}/api/calendar/{token}.ics`, where the base is `PUBLIC_API_BASE_URL` when set and the request's base URL otherwise. `webcal_url` is the same address with `webcal://`, which opens the calendar app's subscribe prompt.
+* **Regenerate (`POST /api/calendar/token/rotate`):** replaces the token. The old feed URL returns `404` at once.
+* **Feed (`GET /api/calendar/{token}.ics`, no auth header):** `text/calendar; charset=utf-8` with CRLF line endings, lines folded at 75 characters, and text escaped per RFC 5545. An unknown token gets `404`. The feed is built on every request and nothing is stored, so a deleted broadcast reverts on the next poll. The calendar declares `REFRESH-INTERVAL` and `X-PUBLISHED-TTL` of one hour. The response is served inline as `unitrack-schedule.ics` with `Cache-Control: no-cache, max-age=300`.
+* **Window:** from 14 days ago to 180 days ahead.
+* **Student feed:** the same classes as `GET /api/student/schedule`, including chosen electives. Visiting labs are not included. Room moves change `LOCATION`. A delay shifts `DTSTART` and `DTEND` together and adds `[Delayed +Nm]`. A cancelled class has `STATUS:CANCELLED` and `[CANCELLED]` in its title. The Teams code and channel link go in the description. Exams come in when they match the student's group, a chosen optional, or a pinned retake, with `-P1D` and `-PT2H` alarms. Confirmed office hours get a `-PT15M` alarm, and cancelled ones show for 14 days.
+* **Teacher feed:** the classes the teacher is assigned to. Sibling rows of one lecture merge into a single event labelled with its groups. The feed also has the exams the teacher published or teaches, and their office-hour consultations.
+* **Stable identity:** UIDs are `class-{canonical id}@unitrack.local`, `exam-{id}@unitrack.local`, and `officehour-{id}@unitrack.local`. A class's `SEQUENCE` counts its schedule overrides, and a cancelled consultation has `SEQUENCE:1`, so calendar apps update events rather than duplicate them.
+* **Known limit:** exams have no revision counter, so their `SEQUENCE` stays `0`. An app that uses `SEQUENCE` to spot updates may not show an edited exam until it re-reads the whole feed.
+* **Frontend ("Calendar sync" card):** on both dashboards. It shows the copyable feed URL, a **Subscribe via calendar app (webcal://)** link, **Download .ics snapshot**, and **Regenerate Link (Revoke Old)**, which asks for confirmation first.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -938,20 +953,20 @@ All frontend components must strictly adhere to a unified "Clean Light Blue" des
 
 *   **Global Theme:** Strictly Light Mode. Do not write or generate `dark:` class variants.
 *   **Color Palette:**
-    *   **App Background:** Off-white with a subtle cool tint (e.g., Tailwind `bg-slate-50` or `#F8FAFC`).
-    *   **Primary Accent:** Vibrant sky blue for primary actions, active states, and headers (e.g., `bg-sky-500` or `#0EA5E9`). Hover states should be slightly darker (`hover:bg-sky-600`).
-    *   **Text:** Dark slate for primary readability (`text-slate-800`); medium gray for secondary labels (`text-slate-500`).
+    *   **App Background:** Off-white with a subtle cool tint (`#F8FAFC`).
+    *   **Primary Accent:** Vibrant sky blue for primary actions, active states, and headers (`#0EA5E9`). Hover states should be slightly darker.
+    *   **Text:** Dark slate for primary readability (`#0f172a`); medium slate for secondary labels (`#475569`).
 *   **Cards & Layout:** 
-    *   Wrap schedules, the Leaflet map, and the roster table in crisp white containers with subtle shadows and rounded corners (`bg-white rounded-xl shadow-sm border border-slate-100`).
-    *   Maintain consistent padding (e.g., `p-6`) inside all cards.
+    *   Wrap schedules, the Leaflet map, and the roster table in crisp white containers with subtle shadows, rounded corners, and a thin light border.
+    *   Keep the padding inside all cards consistent.
 *   **Buttons & Inputs:**
-    *   **Primary Buttons:** Solid sky blue, white text, medium font weight (`bg-sky-500 text-white rounded-lg px-4 py-2 font-medium`).
-    *   **Form Inputs (Config Modal):** White background, light gray borders, with a sky blue focus ring (`border-slate-200 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 outline-none`).
+    *   **Primary Buttons:** Solid sky blue, white text, medium font weight, rounded corners.
+    *   **Form Inputs (Config Modal):** White background, light gray borders, with a sky blue focus ring (`#cbd5e1`), with a sky blue focus ring.
 *   **Typography:** Use a standard, modern sans-serif stack (e.g., Inter, Roboto, or system-ui). 
 *   **Status Badges:** Use specific colors for attendance states to contrast against the blue theme:
-    *   Present / Tracking Active: `text-emerald-600 bg-emerald-50`
-    *   Pending / Waiting: `text-slate-600 bg-slate-100`
-    *   Left Early / Warning Banner: `text-rose-700 bg-rose-50`
+    *   Present / Tracking Active: green text on a pale green background
+    *   Pending / Waiting: slate text on a pale slate background
+    *   Left Early / Warning Banner: rose text on a pale rose background
 
 ## AI Development Directives
 
@@ -960,3 +975,4 @@ All frontend components must strictly adhere to a unified "Clean Light Blue" des
 3. **Automated Heartbeat Logic (Critical):** There are NO "Check In" or "Start Class" buttons on the student UI. The frontend must automatically check the current device time against the schedule and send the geolocation heartbeat at a fixed 60-second cadence when a student is currently in an active class window.
 4. **UX Constraints:** The student UI MUST include a permanent, highly visible warning advising them NOT to lock their screen or close the tab while the class is active.
 5. **Exams Stay Out of Attendance (feature 13):** Exam and retake data never feeds the heartbeat, check-in, or `AttendanceRecord`s. Do not add exam checks to `useAttendanceHeartbeat`, to the attendance schedule, or to the presence rule.
+6. **Calendar Token Secrecy (feature 15):** `User.calendar_token` is a secret that only its owner may see, through `GET /api/calendar/token`. Never put the login UUID in a feed URL, never log the token, and never return it to anyone else.

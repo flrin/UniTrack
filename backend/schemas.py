@@ -1077,3 +1077,9 @@ class OfficeHourBookingItem(BaseModel):
 
 class OfficeHourCancelPayload(BaseModel):
     reason: Optional[str] = Field(None, max_length=280)
+
+
+class CalendarTokenResponse(BaseModel):
+    calendar_token: str
+    feed_url: str
+    webcal_url: str

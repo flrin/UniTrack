@@ -13,6 +13,7 @@ class User(Base):
     role = Column(String, nullable=False, default="student")
     group = Column(String, nullable=True)  # e.g., "933/1"
     optionals = Column(JSON, default=list)  # list of chosen elective subject names
+    calendar_token = Column(String, nullable=True, unique=True, index=True)  # secret .ics feed token, never the login UUID
 
 
 class ClassSession(Base):
