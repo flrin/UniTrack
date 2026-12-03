@@ -335,3 +335,58 @@ class LabCheckpointGrade(Base):
     final_score = Column(Float, nullable=True)
     feedback = Column(String, nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class LivePoll(Base):
+    """A live poll (ungraded) or pop quiz (graded) opened by a teacher for one lab, lecture or seminar.
+
+    `class_session_id` is the canonical session id. Quizzes are never anonymous (enforced by the endpoint).
+    """
+
+    __tablename__ = "live_polls"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    class_session_id = Column(String, ForeignKey("class_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    subject = Column(String, nullable=False, index=True)
+    class_type = Column(String, nullable=True)
+    mode = Column(String, nullable=False)  # poll | quiz
+    selection_mode = Column(String, nullable=False, default="single_choice")  # single_choice | multi_choice
+    question = Column(String, nullable=False)
+    is_anonymous = Column(Boolean, nullable=False, default=True)
+    partial_credit = Column(Boolean, nullable=False, default=False)
+    max_points = Column(Float, nullable=False, default=1.0)  # 0.0 for polls
+    status = Column(String, nullable=False, default="open")  # open | closed
+    duration_seconds = Column(Integer, nullable=True)  # None = closed manually
+    opened_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class LivePollOption(Base):
+    __tablename__ = "live_poll_options"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    poll_id = Column(String, ForeignKey("live_polls.id", ondelete="CASCADE"), nullable=False, index=True)
+    order_index = Column(Integer, nullable=False)
+    text = Column(String, nullable=False)
+    is_correct = Column(Boolean, nullable=False, default=False)  # never sent to students while the poll is open
+
+
+class QuizResponse(Base):
+    """One submission. `user_id` is always set for quizzes. Anonymous polls store it as NULL, and `voter_hash`
+    keeps one vote per student either way."""
+
+    __tablename__ = "quiz_responses"
+    __table_args__ = (UniqueConstraint("poll_id", "voter_hash", name="uq_quiz_response_poll_voter"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    poll_id = Column(String, ForeignKey("live_polls.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    voter_hash = Column(String, nullable=False)
+    class_session_id = Column(String, ForeignKey("class_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    selected_option_ids = Column(JSON, nullable=False)
+    is_correct = Column(Boolean, nullable=True)  # None for polls
+    points_earned = Column(Float, nullable=False, default=0.0)
+    max_points = Column(Float, nullable=False, default=0.0)
+    submitted_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

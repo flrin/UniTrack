@@ -86,3 +86,8 @@ def verify_download_token(token: str, file_id: str, now: Optional[float] = None)
     if current >= expires_at:
         return None
     return user_id
+
+
+def signing_key() -> bytes:
+    """The HMAC key shared with other keyed hashes (feature 10 uses it for anonymous poll voter hashes)."""
+    return _secret()
