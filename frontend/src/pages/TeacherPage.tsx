@@ -9,6 +9,7 @@ import TeacherLabQueuePanel from '../components/TeacherLabQueuePanel'
 import TeacherPollPanel from '../components/TeacherPollPanel'
 import QAWallPanel from '../components/QAWallPanel'
 import ElectiveVerifyPanel from '../components/ElectiveVerifyPanel'
+import TeacherExamManager from '../components/TeacherExamManager'
 import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -240,6 +241,10 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           selected={selected}
         />
       )}
+      <section className="dashboard-card">
+        <h2>Exams &amp; retakes</h2>
+        <TeacherExamManager subjects={uniqueSubjects(classes)} />
+      </section>
       <TeacherActivitySummary refreshKey={activityKey} subjects={uniqueSubjects(classes)} />
       <LabMatrixGrid onChanged={handleActivityChanged} refreshKey={activityKey} scopes={matrixScopesFromClasses(classes)} />
       <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />

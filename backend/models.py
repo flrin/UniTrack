@@ -460,3 +460,35 @@ class ElectiveReview(Base):
     comment = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ExamSession(Base):
+    """An exam, retake, or colloquium published by a teacher (feature 13). Exams never trigger the attendance
+    heartbeat."""
+
+    __tablename__ = "exam_sessions"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False, index=True)
+    exam_type = Column(String, nullable=False)  # Exam | Retake | Colocviu
+    target_scope = Column(String, nullable=False, index=True)  # IE3, 933, 933/1, 931-932, optional, retake_pool
+    start_time = Column(DateTime(timezone=True), nullable=False, index=True)
+    end_time = Column(DateTime(timezone=True), nullable=False)
+    primary_room = Column(String, nullable=False)  # a Classroom.room_code
+    building_name = Column(String, nullable=True)
+    seat_splits = Column(JSON, nullable=False, default=list)  # [{"label": "931-932 (A-M)", "room": "C310"}, ...]
+    seat_split_note = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class StudentPinnedRetake(Base):
+    """A retake subject a student pinned from a prior year. Changes nothing on the student's group."""
+
+    __tablename__ = "student_pinned_retakes"
+    __table_args__ = (UniqueConstraint("student_id", "subject", name="uq_student_pinned_retake"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False)
+    pinned_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

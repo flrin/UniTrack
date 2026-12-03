@@ -54,6 +54,13 @@ from schemas import (
     QueueTicketItem,
     ElectiveCourseInsights,
     ElectiveEligibilityItem,
+    ExamItem,
+    ExamPayload,
+    RetakePinPayload,
+    RetakePinsResponse,
+    SeatSplitItem,
+    StudentExamItem,
+    StudentExamsResponse,
     ElectiveReviewItem,
     ElectiveReviewPayload,
     ElectiveVerifyPayload,
@@ -77,6 +84,13 @@ from polls import (
     voter_hash,
 )
 from qa import voter_digest, wall_sort_key
+from exams import (
+    OPTIONAL_SCOPE,
+    RETAKE_POOL,
+    is_valid_scope,
+    resolve_seat,
+    seconds_until,
+)
 from electives import (
     BADGE_ATTENDANCE,
     BADGE_TEACHER,
@@ -92,6 +106,8 @@ from models import (
     AttendanceRecord,
     CompletedElective,
     ElectiveReview,
+    ExamSession,
+    StudentPinnedRetake,
     BonusPointEntry,
     Classroom,
     ClassSession,
@@ -4187,6 +4203,251 @@ def verify_elective_completion(
         badge=BADGE_TEACHER,
         academic_year_label=payload.academic_year_label,
     )
+
+
+# ---------------------------------------------------------------------------
+# Exam & retake tracker (feature 13). Exams are a schedule of their own: they never feed the attendance heartbeat.
+# ---------------------------------------------------------------------------
+
+
+def _known_subject_names(db: Session) -> Dict[str, str]:
+    """subject_key -> canonical name, over the timetable and the published exams."""
+    names: Dict[str, str] = {}
+    for source in (db.query(ClassSession.subject).distinct().all(), db.query(ExamSession.subject).distinct().all()):
+        for (name,) in source:
+            if name and name.strip():
+                names.setdefault(subject_key(name), name.strip())
+    return names
+
+
+def _taught_subject_keys(db: Session, teacher: User) -> Set[str]:
+    return {subject_key(s.subject) for s in db.query(ClassSession).all() if _is_teacher_assigned_to_class(teacher, s)}
+
+
+def _physical_room(db: Session, room_code: str) -> Classroom:
+    room: Optional[Classroom] = db.get(Classroom, room_code.strip())
+    if room is None or room.is_excluded:
+        raise HTTPException(status_code=422, detail=f"Unknown room '{room_code}'")
+    return room
+
+
+def _exam_values(db: Session, teacher: User, payload: ExamPayload) -> Dict[str, object]:
+    """Checks an exam before it is saved: a subject the teacher teaches, a valid window and scope, and known rooms."""
+    taught = _taught_subject_keys(db, teacher)
+    if subject_key(payload.subject) not in taught:
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+    start = ensure_utc(payload.start_time)
+    end = ensure_utc(payload.end_time)
+    if end <= start:
+        raise HTTPException(status_code=422, detail="The exam must end after it starts")
+    scope = payload.target_scope.strip()
+    if not is_valid_scope(scope):
+        raise HTTPException(
+            status_code=422,
+            detail="Use a group (933/1), a base group (933), a range (931-932), a year code (IE3), optional, or retake_pool",
+        )
+    primary = _physical_room(db, payload.primary_room)
+    splits = [
+        {"label": split.label.strip(), "room": _physical_room(db, split.room).room_code}
+        for split in payload.seat_splits
+    ]
+    canonical_subject = _known_subject_names(db).get(subject_key(payload.subject), payload.subject.strip())
+    return {
+        "subject": canonical_subject,
+        "exam_type": payload.exam_type,
+        "target_scope": scope,
+        "start_time": start,
+        "end_time": end,
+        "primary_room": primary.room_code,
+        "building_name": primary.building_name,
+        "seat_splits": splits,
+        "seat_split_note": payload.seat_split_note,
+    }
+
+
+def _exam_item(exam: ExamSession) -> ExamItem:
+    return ExamItem(
+        id=exam.id,
+        subject=exam.subject,
+        exam_type=exam.exam_type,
+        target_scope=exam.target_scope,
+        start_time=ensure_utc(exam.start_time),
+        end_time=ensure_utc(exam.end_time),
+        primary_room=exam.primary_room,
+        building_name=exam.building_name,
+        seat_splits=[SeatSplitItem(**split) for split in (exam.seat_splits or [])],
+        seat_split_note=exam.seat_split_note,
+        created_at=ensure_utc(exam.created_at),
+    )
+
+
+def _owned_exam(db: Session, teacher: User, exam_id: str) -> ExamSession:
+    exam: Optional[ExamSession] = db.get(ExamSession, exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail=f"Exam '{exam_id}' not found")
+    if exam.teacher_id != teacher.id:
+        raise HTTPException(status_code=403, detail="Only the teacher who published this exam can change it")
+    return exam
+
+
+@app.get("/api/teacher/exams", response_model=List[ExamItem])
+def list_teacher_exams(
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Exams this teacher published, or for a subject they teach, soonest first."""
+    taught = _taught_subject_keys(db, teacher)
+    exams = db.query(ExamSession).order_by(ExamSession.start_time).all()
+    return [_exam_item(e) for e in exams if e.teacher_id == teacher.id or subject_key(e.subject) in taught]
+
+
+@app.post("/api/teacher/exams", response_model=ExamItem, status_code=201)
+def create_exam(
+    payload: ExamPayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    values = _exam_values(db, teacher, payload)
+    exam = ExamSession(id=str(uuid.uuid4()), teacher_id=teacher.id, created_at=datetime.now(timezone.utc), **values)
+    db.add(exam)
+    db.commit()
+    db.refresh(exam)
+    return _exam_item(exam)
+
+
+@app.put("/api/teacher/exams/{exam_id}", response_model=ExamItem)
+def update_exam(
+    exam_id: str,
+    payload: ExamPayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    exam = _owned_exam(db, teacher, exam_id)
+    for field, value in _exam_values(db, teacher, payload).items():
+        setattr(exam, field, value)
+    db.commit()
+    db.refresh(exam)
+    return _exam_item(exam)
+
+
+@app.delete("/api/teacher/exams/{exam_id}")
+def delete_exam(
+    exam_id: str,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    exam = _owned_exam(db, teacher, exam_id)
+    db.delete(exam)
+    db.commit()
+    return {"message": "Exam deleted"}
+
+
+def _pinned_subjects(db: Session, student: User) -> List[str]:
+    rows = db.query(StudentPinnedRetake.subject).filter(StudentPinnedRetake.student_id == student.id).all()
+    return sorted(row[0] for row in rows)
+
+
+def _exam_is_for_student(exam: ExamSession, student: User, optional_keys: Set[str]) -> bool:
+    """The standard match: the exam's scope names the student's group, or it is an optional course they list."""
+    if exam.target_scope == RETAKE_POOL:
+        return False
+    if exam.target_scope == OPTIONAL_SCOPE:
+        return subject_key(exam.subject) in optional_keys
+    return _is_student_in_group(student.group, exam.target_scope)
+
+
+@app.get("/api/student/exams", response_model=StudentExamsResponse)
+def list_student_exams(
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Upcoming exams that match the student's group or optionals, plus any retake they pinned. Changes no group."""
+    now = datetime.now(timezone.utc)
+    pinned_names = _pinned_subjects(db, student)
+    pinned_keys = {subject_key(name) for name in pinned_names}
+    optional_keys = {subject_key(name) for name in (student.optionals or []) if name and name.strip()}
+    components = parse_group_components(student.group) if student.group else {}
+    base_group = components.get("base_group", "")
+    year_code = components.get("year_code")
+
+    items: List[StudentExamItem] = []
+    upcoming = db.query(ExamSession).filter(ExamSession.end_time >= now).order_by(ExamSession.start_time).all()
+    for exam in upcoming:
+        pinned_match = subject_key(exam.subject) in pinned_keys and (
+            exam.exam_type == "Retake" or exam.target_scope == RETAKE_POOL
+        )
+        if not (pinned_match or _exam_is_for_student(exam, student, optional_keys)):
+            continue
+        splits = list(exam.seat_splits or [])
+        items.append(
+            StudentExamItem(
+                id=exam.id,
+                subject=exam.subject,
+                exam_type=exam.exam_type,
+                target_scope=exam.target_scope,
+                start_time=ensure_utc(exam.start_time),
+                end_time=ensure_utc(exam.end_time),
+                primary_room=exam.primary_room,
+                building_name=exam.building_name,
+                seat_splits=[SeatSplitItem(**split) for split in splits],
+                seat_split_note=exam.seat_split_note,
+                resolved_room_for_me=resolve_seat(splits, student.group or "", base_group, year_code),
+                is_pinned_retake=pinned_match,
+                seconds_until_start=seconds_until(ensure_utc(exam.start_time).timestamp() * 1000, now.timestamp() * 1000),
+            )
+        )
+    return StudentExamsResponse(exams=items, pinned_retake_subjects=pinned_names)
+
+
+@app.get("/api/exams/subjects", response_model=List[str])
+def list_exam_subjects(
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Every subject in the timetable or with an exam, for the retake search."""
+    return sorted(_known_subject_names(db).values())
+
+
+@app.post("/api/student/retakes/pin", response_model=RetakePinsResponse)
+def pin_retake(
+    payload: RetakePinPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    canonical = _known_subject_names(db).get(subject_key(payload.subject))
+    if canonical is None:
+        raise HTTPException(status_code=404, detail=f"'{payload.subject}' is not a known subject")
+    already = (
+        db.query(StudentPinnedRetake)
+        .filter(StudentPinnedRetake.student_id == student.id, StudentPinnedRetake.subject == canonical)
+        .first()
+    )
+    if already is None:
+        db.add(
+            StudentPinnedRetake(
+                id=str(uuid.uuid4()),
+                student_id=student.id,
+                subject=canonical,
+                pinned_at=datetime.now(timezone.utc),
+            )
+        )
+        db.commit()
+    return RetakePinsResponse(pinned_retake_subjects=_pinned_subjects(db, student))
+
+
+@app.delete("/api/student/retakes/pin/{subject}", response_model=RetakePinsResponse)
+def unpin_retake(
+    subject: str,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    wanted = subject_key(subject)
+    rows = db.query(StudentPinnedRetake).filter(StudentPinnedRetake.student_id == student.id).all()
+    for row in rows:
+        if subject_key(row.subject) == wanted:
+            db.delete(row)
+    db.commit()
+    return RetakePinsResponse(pinned_retake_subjects=_pinned_subjects(db, student))
 
 
 @app.websocket("/ws/user")
