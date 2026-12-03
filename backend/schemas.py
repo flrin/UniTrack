@@ -458,14 +458,25 @@ class BonusPointSummaryItem(BaseModel):
     breakdown_by_type: Dict[str, float]
 
 
+class QuizEntryItem(BaseModel):
+    """One graded pop-quiz response, itemized in the student's activity view (feature 10)."""
+
+    poll_id: str
+    question: str
+    points_earned: float
+    max_points: float
+    submitted_at: datetime
+
+
 class SubjectActivitySummary(BaseModel):
     subject: str
     bonus_total: float
     breakdown_by_type: Dict[str, float]
-    quiz_total: float = 0.0  # filled by feature 10
+    quiz_total: float = 0.0  # pop-quiz points (feature 10)
     lab_total: float = 0.0  # filled by feature 08
     continuous_total: float
     entries: List[BonusPointLogItem]
+    quiz_entries: List[QuizEntryItem] = []
 
 
 # ---------------------------------------------------------------------------
@@ -665,3 +676,122 @@ class LabQueueSnapshot(BaseModel):
     recent_done: List[QueueTicketItem]
     avg_minutes_per_student: float
     my_ticket: Optional[QueueTicketItem] = None
+
+
+# ---------------------------------------------------------------------------
+# Live polls and pop quizzes (feature 10)
+# ---------------------------------------------------------------------------
+
+PollMode = Literal["poll", "quiz"]
+PollSelectionMode = Literal["single_choice", "multi_choice"]
+
+
+class PollOptionDraft(BaseModel):
+    text: str = Field(..., min_length=1, max_length=200)
+    is_correct: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("An option cannot be empty")
+        return cleaned
+
+
+class PollCreatePayload(BaseModel):
+    class_id: str
+    mode: PollMode
+    selection_mode: PollSelectionMode = "single_choice"
+    question: str = Field(..., min_length=1, max_length=300)
+    options: List[PollOptionDraft] = Field(..., min_length=2, max_length=8)
+    is_anonymous: bool = True
+    partial_credit: bool = False
+    max_points: float = Field(1.0, gt=0, le=100, allow_inf_nan=False)
+    duration_seconds: Optional[int] = None  # None = close manually
+
+    @model_validator(mode="after")
+    def _apply_mode_rules(self):
+        self.question = self.question.strip()
+        if not self.question:
+            raise ValueError("The question cannot be empty")
+        if self.mode == "poll":
+            # Polls are ungraded: no correct answers, no points, no partial credit.
+            for option in self.options:
+                option.is_correct = False
+            self.max_points = 0.0
+            self.partial_credit = False
+        else:
+            # Quizzes are never anonymous, so every graded response has a student.
+            self.is_anonymous = False
+            correct = sum(1 for option in self.options if option.is_correct)
+            if correct < 1:
+                raise ValueError("A pop quiz needs at least one correct option")
+            if self.selection_mode == "single_choice" and correct != 1:
+                raise ValueError("A single-choice quiz has exactly one correct option")
+            if self.selection_mode == "single_choice":
+                self.partial_credit = False
+        if self.duration_seconds is not None and not 15 <= self.duration_seconds <= 1800:
+            raise ValueError("The timer must be between 15 seconds and 30 minutes")
+        return self
+
+
+class PollExtendPayload(BaseModel):
+    add_seconds: int = Field(..., ge=10, le=600)
+
+
+class PollRespondPayload(BaseModel):
+    option_ids: List[str] = Field(..., min_length=1, max_length=8)
+
+
+class PollOptionItem(BaseModel):
+    id: str
+    text: str
+    order_index: int
+    count: int = 0  # 0 while results are hidden
+    percentage: float = 0.0
+    is_correct: Optional[bool] = None  # only revealed to the teacher, or after the poll closes
+
+
+class PollMyResponse(BaseModel):
+    selected_option_ids: List[str]
+    points_earned: Optional[float] = None  # hidden until the quiz closes
+    is_correct: Optional[bool] = None
+    submitted_at: datetime
+
+
+class PollItem(BaseModel):
+    id: str
+    class_session_id: str
+    subject: str
+    class_type: Optional[str] = None
+    mode: PollMode
+    selection_mode: PollSelectionMode
+    question: str
+    is_anonymous: bool
+    partial_credit: bool
+    max_points: float
+    status: str
+    duration_seconds: Optional[int] = None
+    opened_at: datetime
+    expires_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+    total_responses: int = 0
+    results_visible: bool = False  # counts shown to this viewer
+    options: List[PollOptionItem]
+    my_response: Optional[PollMyResponse] = None
+
+
+class PollResultRow(BaseModel):
+    student_id: Optional[str] = None  # None for anonymous polls, which never reach this list
+    student_name: str
+    group: str
+    selected_option_ids: List[str]
+    points_earned: Optional[float] = None
+    is_correct: Optional[bool] = None
+    submitted_at: datetime
+
+
+class PollResultsResponse(BaseModel):
+    poll: PollItem
+    responses: List[PollResultRow]

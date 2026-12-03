@@ -70,13 +70,19 @@ export function ActivityCard({ item }: { item: SubjectActivity }) {
     <article className="activity-card">
       <h3>{item.subject}</h3>
       <p className="activity-total">{formatPoints(item.continuous_total)}</p>
-      {pills.length > 0 ? (
+      {pills.length > 0 || item.quiz_total !== 0 || item.lab_total !== 0 ? (
         <div className="activity-pills">
           {pills.map((pill) => (
             <span key={pill.key} className="activity-pill">
               {pill.label}: {formatSignedPoints(pill.value)}
             </span>
           ))}
+          {item.quiz_total !== 0 && (
+            <span className="activity-pill">Quizzes: {formatSignedPoints(item.quiz_total)}</span>
+          )}
+          {item.lab_total !== 0 && (
+            <span className="activity-pill">Labs: {formatSignedPoints(item.lab_total)}</span>
+          )}
         </div>
       ) : (
         <p className="activity-empty">No points yet this semester.</p>

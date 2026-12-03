@@ -219,6 +219,33 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 }
 ```
 
+**LivePoll (live poll or pop quiz, one row per poll; feature 10)**
+
+```json
+{
+  "id": "uuid",
+  "class_session_id": "canonical class id",
+  "teacher_id": "uuid",
+  "subject": "Baze de date",
+  "class_type": "Laborator",
+  "mode": "quiz", // "poll" (ungraded) | "quiz" (graded)
+  "selection_mode": "single_choice", // "single_choice" | "multi_choice"
+  "question": "Which are keys?",
+  "is_anonymous": false, // always false for quizzes
+  "partial_credit": false,
+  "max_points": 1.0, // 0 for polls
+  "status": "open", // "open" | "closed"
+  "duration_seconds": 120, // null = closed manually
+  "opened_at": "2026-12-03T09:00:00Z",
+  "expires_at": "2026-12-03T09:02:00Z",
+  "closed_at": null
+}
+```
+
+**LivePollOption:** `{id, poll_id, order_index, text, is_correct}`. `is_correct` is never sent to students while the poll is open.
+
+**QuizResponse (one row per voter per poll, unique on `poll_id` + `voter_hash`):** `{id, poll_id, class_session_id, user_id, voter_hash, selected_option_ids, is_correct, points_earned, max_points, submitted_at}`. `user_id` is `NULL` for anonymous polls. `is_correct` is `NULL` for polls. `voter_hash` is an HMAC (with the signing key) of the poll and student, so one student answers once even when anonymous.
+
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
 
 ```json
@@ -664,7 +691,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Effects on other endpoints:** `GET /api/student/schedule` and `GET /api/teacher/classes` return the effective room, times, `delay_minutes`, `is_cancelled`, `scheduled_room`, and `latest_broadcast`. Check-in returns `409` for a cancelled class. `GET /api/rooms/free` treats moved, delayed, and cancelled classes as busy in their new place and time.
 * **`WS /ws/user`:** personal channel for any signed-in user. Auth: `?token=<uuid>`, or if there is no query token, a first text frame `{"type": "auth", "token": "<uuid>"}` within 5 seconds. Closes with `4001` for a missing or unknown token.
 * **`WS /ws/session/{class_id}`:** class channel keyed by the canonical id. Same auth. A teacher must be assigned to the class and a student must match it, otherwise the socket closes with `4003`.
-* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), `bonus.awarded` (see §13), and `queue.updated` / `queue.called` (see §15). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
+* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), `bonus.awarded` (see §13), `queue.updated` / `queue.called` (see §15), and `poll.opened` / `poll.tally` / `poll.closed` (see §16). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
 * **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
 
 ### 12. Class Materials, Resource Library & File Downloads
@@ -686,7 +713,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`POST /api/teacher/bonus-points/{entry_id}/void`:** sets `is_voided`, so the entry leaves every total but stays in the ledger. Allowed for the awarding teacher or any teacher assigned to the class (`403` otherwise). Idempotent. Returns the same shape as the award.
 * **`GET /api/teacher/bonus-points`:** the itemised ledger for the teacher's own classes, newest first. Query: `subject`, `class_id`, `class_type`, `student_id`. Voided entries stay listed with `is_voided: true`.
 * **`GET /api/teacher/bonus-points/summary`:** semester totals per student and subject for the teacher's classes. Query: `subject`, `group`, `class_type`. Items: `{student_id, student_name, group, subject, total_points, breakdown_by_type}`. Voided entries are excluded.
-* **`GET /api/student/activity-scores`** (student token): one item per enrolled subject, zeros included, alphabetical. The subjects come from the student's schedule, chosen electives, and any subject with points. Items: `{subject, bonus_total, breakdown_by_type, quiz_total: 0, lab_total, continuous_total, entries}`. `lab_total` is the sum of the student's lab final scores in that subject (feature 08), and `continuous_total = bonus_total + lab_total`. `quiz_total` stays `0` until feature 10. Only the student's own non-voided entries are listed.
+* **`GET /api/student/activity-scores`** (student token): one item per enrolled subject, zeros included, alphabetical. The subjects come from the student's schedule, chosen electives, and any subject with points. Items: `{subject, bonus_total, breakdown_by_type, quiz_total, quiz_entries, lab_total, continuous_total, entries}`. `lab_total` is the sum of the student's lab final scores in that subject (feature 08). `quiz_total` and `quiz_entries` come from closed pop quizzes (§16), and `continuous_total = bonus_total + lab_total + quiz_total`. Only the student's own non-voided entries are listed.
 * **`GET /api/teacher/roster/{class_id}`:** each row adds `session_bonus_points` (this class session) and `subject_activity_total` (the semester, for this subject).
 * **`bonus.awarded` (`WS /ws/user`):** the payload is `{entry_id, class_session_id, subject, class_type, points, reason, session_bonus_points, subject_activity_total}`. A void is not pushed. The student sees it on the next refresh.
 
@@ -715,6 +742,17 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Attachments:** a ticket's file downloads for the student who uploaded it and for the teacher of that lab, through `/api/files/{id}/download-token`.
 * **Realtime:** `queue.updated` goes to the lab's session channel with `{grading_ticket_id, waiting_count}`. A student who was sent back also gets it on the user channel with `deferred_ticket_id`. `queue.called` goes to the called student's user channel with `{ticket_id, class_session_id, subject}`.
 
+### 16. Live Polls & Pop Quizzes
+
+* **`POST /api/teacher/polls`** (teacher assigned to the class, `201`): body `{class_id, mode: "poll" | "quiz", selection_mode, question (max 300), options: [{text (max 200), is_correct}] (2 to 8), is_anonymous, partial_credit, max_points, duration_seconds?}`. Quizzes are never anonymous. `duration_seconds` is 60, 120, or 300 from the picker, or any value from 15 seconds to 30 minutes. Omit it for a manual close. The poll is stored on the canonical class id. `403` when the teacher does not teach the class.
+* **`POST /api/teacher/polls/{id}/extend`** (body `{add_seconds}`): adds time to an open poll. A poll closed within `REOPEN_WINDOW_SECONDS` (120 s) is reopened; after that it returns `409`. **`POST /api/teacher/polls/{id}/close`** closes it now. A timed poll also closes itself when its timer runs out.
+* **`GET /api/sessions/{class_id}/polls`** (the teacher or a student who can see the class, else `403`): the class's polls, each a `PollItem` with options, `total_responses`, `results_visible`, and the viewer's own `my_response`.
+* **What each viewer sees (`_poll_item`):** a `poll` shows live counts to everyone. A `quiz` hides its counts and correct answers from students until it closes. The teacher sees the live breakdown. A student's points stay `null` until the quiz closes. `results_visible` tells the client which view it has.
+* **`POST /api/polls/{id}/respond`** (student, body `{option_ids}`): one answer per student (`409` on a second, or once the poll has closed). Single choice takes exactly one option. Multi choice takes one or more. `422` for an option from another poll. The presence rule from §15 applies (`403`). Anonymous polls store no `user_id`, so the teacher sees no names.
+* **Scoring (`polls.score_quiz`):** single choice is all or nothing. Multi choice without partial credit is all or nothing. With partial credit the score is `max(0, (correct picked − wrong picked) / correct options) × max_points`, rounded to 2 decimals. `is_correct` means the picks match the correct set exactly.
+* **`GET /api/teacher/polls/{id}/results`:** the poll plus one row per named response `{student_id, student_name, group, selected_option_ids, points_earned, is_correct, submitted_at}`. Anonymous polls have no rows. Closed quizzes feed the student's activity totals (`quiz_total` in §13). Open quizzes do not count.
+* **Realtime:** `poll.opened` goes to the class session channel and to every checked-in student's user channel, with `{poll_id, class_session_id, subject, mode, question, expires_at, duration_seconds}`. `poll.tally` goes to the class channel after each answer, with `{poll_id, total_responses}`, plus `options` for polls only (quiz counts stay private). `poll.closed` goes to the class channel with `{poll_id, mode}`.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -731,7 +769,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Teacher broadcasts (`useWebSocket`, `BroadcastFeed`, `ScheduleList`):** The dashboard keeps one socket open to `/ws/user`. A `broadcast.created` event shows a toast and a browser notification, then the schedule and the 7-day announcement list refetch. A `broadcast.deleted` event refetches only. Schedule cards show **Moved to {room}**, **Delayed +N min**, or **Cancelled** badges. Start and end times use the effective (delayed) values, so Waiting and Tracking phases follow the delay. Cancelled classes are left out of the attendance heartbeat, the map, and the "current class" logic. The **Teacher announcements** card lists the broadcasts.
 * **Class materials (`ClassDetailDrawer`):** Each schedule card has a **Materials** button that opens a side drawer for that class date. It lists the attachments and notes, with the badges **Official material**, **✓ Teacher-verified**, **● Attended session**, and **Pinned**. A form adds a file, a link, or both. Files open through a download grant. Escape or a click on the backdrop closes the drawer.
 * **Resource library (`ResourceLibraryPanel`):** Subject picker (from the student's schedule), type filter, search, and a "verified only" toggle. Items are grouped by class date, newest first.
-* **Subject Activity & Scores (`StudentActivityScores`):** A card per enrolled subject with the total (`continuous_total`, in pts), pills for lecture, seminar, and lab points (non-zero only), and a collapsible activity log (date, class type, signed points, instructor, note). A `bonus.awarded` event shows a toast such as "+0.25 pts in Baze de date!" and reloads the cards.
+* **Subject Activity & Scores (`StudentActivityScores`):** A card per enrolled subject with the total (`continuous_total`, in pts), pills for lecture, seminar, lab, and quiz points (non-zero only), and a collapsible activity log (date, class type, signed points, instructor, note). A `bonus.awarded` event shows a toast such as "+0.25 pts in Baze de date!" and reloads the cards.
 * **Roster quick awards (`StudentRoster`, `BonusPointPopover`):** On the teacher page each student row has an **Activity** cell (`1.25 pts (+0.25 today)`) and three one-tap pills (**+0.25**, **+0.5**, **+1.0**) that award immediately. **+ Custom / −** opens a panel with a free number (step 0.25, ±100) and a note. A note is required when removing points. The panel also lists this class's entries for the student, with **Void** on each.
 * **Subject totals (`TeacherActivitySummary`):** Below the teacher's Teams panel. Pick a subject and a class type to see each student's semester total and breakdown, then **Export CSV**. Voided entries are not counted.
 * **Lab milestones (`LabMatrixGrid`, `LabGradeEditor`, `LabMilestoneEditor`):** Below the subject totals, one panel per subject and group the teacher teaches. The grid is a spreadsheet with a sticky student column, one column per milestone (due week and maximum shown), and a total. Each cell reads like `8/10 (-2 late)`, `10/10 (waived)`, or `Not graded`. Clicking a cell opens the grade editor: status, raw score, submitted week (prefilled with the current teaching week), a waiver checkbox, a manual penalty, and feedback. A live preview shows "2 weeks late -> -2 pts" before saving. **Configure milestones** adds, renames, reorders, and removes labs, and edits due weeks, penalty per week, and the cap. Saving reports how many automatic penalties were recalculated.
@@ -739,6 +777,8 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Lab demo queue (`StudentLabQueuePanel`):** A dashboard card. It lists labs running now from the timetable and visiting labs of other groups (**Check in at this lab** for a visit). Joining needs a required note, and optionally a milestone and a screenshot or archive. Your position and estimated wait update live. A `queue.called` event shows a toast and a browser notification, "Your turn!". A `queue.updated` event that sends you back shows a toast too.
 * **Lab demo queue (`TeacherLabQueuePanel`):** Under the roster of a selected lab. The student being graded is at the top, with name, group, a visitor tag, note, and attachment. The grade form writes to the lab matrix. **Complete & call next** finishes the student and calls the next one. **Finish (no next)** finishes without calling. **Cannot go now → send to back** moves the student to the end of the queue. The waiting list shows files and sent-back counts.
 * **Roster visitor badge:** `Visitor` marks a student who checked in through a visiting lab from another group.
+* **Live poll or quiz (`TeacherPollPanel`):** Under the roster of the selected class. The smart default is a poll for a lecture (`Curs`) and a graded quiz for everything else. The teacher can switch the mode, then sets the question, options, correct answers, single or multi choice, timer, and points. The live card shows the countdown, a histogram, **+30s** (timed polls only), and **Close now**. Closed quizzes list each student's score under **Scores**.
+* **Live poll or quiz (`StudentPollPanel`):** A dashboard card for the class running now. It shows the open poll or quiz with a countdown and a **Submit answer** button. A `poll.opened` event shows a toast and a browser notification, "Poll is open" or "Pop quiz is open". Once a quiz closes, the card shows the score with a Correct or Not quite tag, and the histogram when results are visible.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.

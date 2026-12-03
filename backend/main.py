@@ -41,11 +41,29 @@ from lab_queue import (
 )
 from schemas import (
     LabQueueSnapshot,
+    PollCreatePayload,
+    PollExtendPayload,
+    PollItem,
+    PollMyResponse,
+    PollOptionItem,
+    PollResultRow,
+    PollResultsResponse,
+    PollRespondPayload,
     QueueGradePayload,
     QueueJoinPayload,
     QueueTicketItem,
+    QuizEntryItem,
     VisitingCheckinResult,
     VisitingLabItem,
+)
+from polls import (
+    REOPEN_WINDOW_SECONDS,
+    compute_expires_at,
+    is_expired,
+    option_counts,
+    percentage,
+    score_quiz,
+    voter_hash,
 )
 from models import (
     AttendanceRecord,
@@ -57,6 +75,9 @@ from models import (
     LabCheckpointGrade,
     LabMilestoneDefinition,
     LabQueueTicket,
+    LivePoll,
+    LivePollOption,
+    QuizResponse,
     SessionBroadcast,
     StoredFile,
     TeamsChannel,
@@ -2316,6 +2337,7 @@ def get_student_activity_scores(
         ids_by_subject[subject_key(entry.subject)].append(entry.id)
     totals = rollup_by_subject((e.subject, e.class_type, e.points) for e in entries)
     lab_totals = _student_lab_totals(db, student)
+    quiz_entries_by_subject = _student_quiz_entries(db, student)
 
     summaries: List[SubjectActivitySummary] = []
     for subject in _student_enrolled_subjects(db, student):
@@ -2323,15 +2345,18 @@ def get_student_activity_scores(
         subject_totals = totals.get(key)
         bonus_total = subject_totals.total if subject_totals else 0.0
         lab_total = lab_totals.get(key, 0.0)
+        quiz_entries = quiz_entries_by_subject.get(key, [])
+        quiz_total = round_points(sum(item.points_earned for item in quiz_entries))
         summaries.append(
             SubjectActivitySummary(
                 subject=subject,
                 bonus_total=bonus_total,
                 breakdown_by_type=subject_totals.breakdown if subject_totals else {},
-                quiz_total=0.0,
+                quiz_total=quiz_total,
                 lab_total=lab_total,
-                continuous_total=round_points(bonus_total + lab_total),
+                continuous_total=round_points(bonus_total + lab_total + quiz_total),
                 entries=[items_by_id[entry_id] for entry_id in ids_by_subject.get(key, [])],
+                quiz_entries=quiz_entries,
             )
         )
     return summaries
@@ -3256,6 +3281,410 @@ def complete_queue_ticket(
 
     _publish_queue_updated(db, ticket.class_session_id)
     return _queue_snapshot(db, teacher, ticket.class_session_id)
+
+
+# ---------------------------------------------------------------------------
+# Live polls and pop quizzes (feature 10)
+# ---------------------------------------------------------------------------
+
+POLL_LIST_LIMIT = 20
+
+
+def _poll_or_404(db: Session, poll_id: str) -> LivePoll:
+    poll: Optional[LivePoll] = db.get(LivePoll, poll_id)
+    if poll is None:
+        raise HTTPException(status_code=404, detail=f"Poll '{poll_id}' not found")
+    return poll
+
+
+def _teacher_poll(db: Session, teacher: User, poll_id: str) -> LivePoll:
+    poll = _poll_or_404(db, poll_id)
+    session = db.get(ClassSession, poll.class_session_id)
+    if session is None or not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You do not teach this class")
+    return poll
+
+
+def _poll_options(db: Session, poll: LivePoll) -> List[LivePollOption]:
+    return (
+        db.query(LivePollOption)
+        .filter(LivePollOption.poll_id == poll.id)
+        .order_by(LivePollOption.order_index)
+        .all()
+    )
+
+
+def _poll_counts(db: Session, poll: LivePoll, options: List[LivePollOption]) -> Tuple[Dict[str, int], int]:
+    rows = db.query(QuizResponse.selected_option_ids).filter(QuizResponse.poll_id == poll.id).all()
+    return option_counts([o.id for o in options], (row[0] or [] for row in rows))
+
+
+def _sync_poll_expiration(db: Session, poll: LivePoll, now: datetime) -> bool:
+    """Closes an open poll whose timer has run out. Returns True when it closed just now."""
+    if poll.status == "open" and is_expired(ensure_utc(poll.expires_at) if poll.expires_at else None, now):
+        poll.status = "closed"
+        poll.closed_at = poll.expires_at
+        db.commit()
+        return True
+    return False
+
+
+def _poll_item(db: Session, viewer: User, poll: LivePoll) -> PollItem:
+    """Counts and answers follow the rules: a quiz hides counts and correct answers until it closes, and the
+    teacher always sees them. A student's own score is shown only after the quiz closes."""
+    options = _poll_options(db, poll)
+    counts, total = _poll_counts(db, poll, options)
+    is_teacher = viewer.role == "teacher"
+    results_visible = is_teacher or poll.mode == "poll" or poll.status == "closed"
+    answers_visible = is_teacher or poll.status == "closed"
+
+    my_response: Optional[PollMyResponse] = None
+    if viewer.role == "student":
+        response = (
+            db.query(QuizResponse)
+            .filter(
+                QuizResponse.poll_id == poll.id,
+                QuizResponse.voter_hash == voter_hash(poll.id, viewer.id),
+            )
+            .first()
+        )
+        if response is not None:
+            scored = poll.status == "closed"
+            my_response = PollMyResponse(
+                selected_option_ids=list(response.selected_option_ids or []),
+                points_earned=response.points_earned if scored and poll.mode == "quiz" else None,
+                is_correct=response.is_correct if scored else None,
+                submitted_at=ensure_utc(response.submitted_at),
+            )
+
+    return PollItem(
+        id=poll.id,
+        class_session_id=poll.class_session_id,
+        subject=poll.subject,
+        class_type=poll.class_type,
+        mode=poll.mode,
+        selection_mode=poll.selection_mode,
+        question=poll.question,
+        is_anonymous=bool(poll.is_anonymous),
+        partial_credit=bool(poll.partial_credit),
+        max_points=poll.max_points,
+        status=poll.status,
+        duration_seconds=poll.duration_seconds,
+        opened_at=ensure_utc(poll.opened_at),
+        expires_at=ensure_utc(poll.expires_at) if poll.expires_at else None,
+        closed_at=ensure_utc(poll.closed_at) if poll.closed_at else None,
+        total_responses=total,
+        results_visible=results_visible,
+        options=[
+            PollOptionItem(
+                id=option.id,
+                text=option.text,
+                order_index=option.order_index,
+                count=counts.get(option.id, 0) if results_visible else 0,
+                percentage=percentage(counts.get(option.id, 0), total) if results_visible else 0.0,
+                is_correct=bool(option.is_correct) if answers_visible else None,
+            )
+            for option in options
+        ],
+        my_response=my_response,
+    )
+
+
+def _publish_class_event(event_type: str, canonical: str, payload: Dict[str, object], user_ids: Tuple[str, ...] = ()) -> None:
+    """Call after commit. Session subscribers get the event; `user_ids` get it on their user socket too."""
+    ws_manager.publish_threadsafe(
+        make_envelope(event_type, canonical, payload),
+        user_ids=user_ids,
+        class_ids=[canonical],
+    )
+
+
+def _checked_in_user_ids(db: Session, session: ClassSession) -> Tuple[str, ...]:
+    """Students marked Present for this lesson or a sibling (not visitors). Polls notify them directly."""
+    rows = (
+        db.query(AttendanceRecord.user_id)
+        .filter(
+            AttendanceRecord.class_session_id.in_(get_sibling_session_ids(db, session)),
+            AttendanceRecord.status == "Present",
+            AttendanceRecord.is_makeup_visit.is_(False),
+        )
+        .distinct()
+        .all()
+    )
+    return tuple(row[0] for row in rows)
+
+
+def _poll_opened_payload(poll: LivePoll) -> Dict[str, object]:
+    return {
+        "poll_id": poll.id,
+        "class_session_id": poll.class_session_id,
+        "subject": poll.subject,
+        "mode": poll.mode,
+        "question": poll.question,
+        "expires_at": ensure_utc(poll.expires_at).isoformat() if poll.expires_at else None,
+        "duration_seconds": poll.duration_seconds,
+    }
+
+
+def _publish_tally(db: Session, poll: LivePoll) -> None:
+    options = _poll_options(db, poll)
+    counts, total = _poll_counts(db, poll, options)
+    payload: Dict[str, object] = {"poll_id": poll.id, "total_responses": total}
+    # Quiz counts stay private until the quiz closes, so students only get the totals. Teachers read the
+    # breakdown from the poll itself.
+    if poll.mode == "poll":
+        payload["options"] = [
+            {"id": o.id, "count": counts.get(o.id, 0), "percentage": percentage(counts.get(o.id, 0), total)}
+            for o in options
+        ]
+    _publish_class_event("poll.tally", poll.class_session_id, payload)
+
+
+@app.post("/api/teacher/polls", response_model=PollItem, status_code=201)
+def create_poll(
+    payload: PollCreatePayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Opens a poll or a pop quiz for a class the teacher teaches. Quizzes are never anonymous."""
+    session: Optional[ClassSession] = db.get(ClassSession, payload.class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{payload.class_id}' not found")
+    if not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You do not teach this class")
+
+    canonical = canonical_session_id(db, session)
+    now = datetime.now(timezone.utc)
+    poll = LivePoll(
+        id=str(uuid.uuid4()),
+        class_session_id=canonical,
+        teacher_id=teacher.id,
+        subject=session.subject,
+        class_type=session.class_type,
+        mode=payload.mode,
+        selection_mode=payload.selection_mode,
+        question=payload.question,
+        is_anonymous=payload.is_anonymous,
+        partial_credit=payload.partial_credit,
+        max_points=payload.max_points,
+        status="open",
+        duration_seconds=payload.duration_seconds,
+        opened_at=now,
+        expires_at=compute_expires_at(now, payload.duration_seconds),
+        closed_at=None,
+    )
+    db.add(poll)
+    for index, option in enumerate(payload.options):
+        db.add(
+            LivePollOption(
+                id=str(uuid.uuid4()),
+                poll_id=poll.id,
+                order_index=index,
+                text=option.text,
+                is_correct=option.is_correct,
+            )
+        )
+    db.commit()
+
+    _publish_class_event("poll.opened", canonical, _poll_opened_payload(poll), _checked_in_user_ids(db, session))
+    return _poll_item(db, teacher, poll)
+
+
+@app.post("/api/teacher/polls/{poll_id}/extend", response_model=PollItem)
+def extend_poll(
+    poll_id: str,
+    payload: PollExtendPayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Adds time to an open poll. A quiz closed within the last two minutes can be reopened the same way."""
+    poll = _teacher_poll(db, teacher, poll_id)
+    now = datetime.now(timezone.utc)
+    add = timedelta(seconds=payload.add_seconds)
+    if poll.status == "closed":
+        closed_at = ensure_utc(poll.closed_at) if poll.closed_at else None
+        if closed_at is None or (now - closed_at).total_seconds() > REOPEN_WINDOW_SECONDS:
+            raise HTTPException(status_code=409, detail="This poll closed too long ago to reopen")
+        poll.status = "open"
+        poll.closed_at = None
+        poll.expires_at = now + add
+    else:
+        base = max(now, ensure_utc(poll.expires_at)) if poll.expires_at else now
+        poll.expires_at = base + add
+    db.commit()
+    _publish_class_event(
+        "poll.opened",
+        poll.class_session_id,
+        _poll_opened_payload(poll),
+    )
+    return _poll_item(db, teacher, poll)
+
+
+@app.post("/api/teacher/polls/{poll_id}/close", response_model=PollItem)
+def close_poll(
+    poll_id: str,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Closes a poll now. For a quiz this reveals the correct answers and every student's score."""
+    poll = _teacher_poll(db, teacher, poll_id)
+    if poll.status == "open":
+        poll.status = "closed"
+        poll.closed_at = datetime.now(timezone.utc)
+        db.commit()
+        _publish_class_event("poll.closed", poll.class_session_id, {"poll_id": poll.id, "mode": poll.mode})
+    return _poll_item(db, teacher, poll)
+
+
+@app.get("/api/sessions/{class_id}/polls", response_model=List[PollItem])
+def list_session_polls(
+    class_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Recent polls and quizzes for a class and its sibling sessions. Students who can view the class see them."""
+    viewer = _queue_viewer(db, user_id)
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    if not _can_view_queue(db, viewer, session):
+        raise HTTPException(status_code=403, detail="You cannot view the polls of this class")
+
+    canonical = canonical_session_id(db, session)
+    polls = (
+        db.query(LivePoll)
+        .filter(LivePoll.class_session_id == canonical)
+        .order_by(LivePoll.opened_at.desc())
+        .limit(POLL_LIST_LIMIT)
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    for poll in polls:
+        if _sync_poll_expiration(db, poll, now):
+            _publish_class_event("poll.closed", canonical, {"poll_id": poll.id, "mode": poll.mode})
+    return [_poll_item(db, viewer, poll) for poll in polls]
+
+
+@app.post("/api/polls/{poll_id}/respond", response_model=PollItem)
+def respond_to_poll(
+    poll_id: str,
+    payload: PollRespondPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Submits one answer. Needs a live presence check (home lessons only, not visiting labs) and an open poll."""
+    poll = _poll_or_404(db, poll_id)
+    now = datetime.now(timezone.utc)
+    if _sync_poll_expiration(db, poll, now):
+        _publish_class_event("poll.closed", poll.class_session_id, {"poll_id": poll.id, "mode": poll.mode})
+    if poll.status != "open" or is_expired(ensure_utc(poll.expires_at) if poll.expires_at else None, now):
+        raise HTTPException(status_code=409, detail="This poll has closed")
+
+    verify_student_present_in_session(db, student, poll.class_session_id, allow_makeup_visit=False)
+
+    options = _poll_options(db, poll)
+    option_ids = {option.id for option in options}
+    chosen = list(dict.fromkeys(payload.option_ids))
+    if any(option_id not in option_ids for option_id in chosen):
+        raise HTTPException(status_code=422, detail="One of the selected options does not belong to this poll")
+    if poll.selection_mode == "single_choice" and len(chosen) != 1:
+        raise HTTPException(status_code=422, detail="Choose exactly one option")
+
+    digest = voter_hash(poll.id, student.id)
+    if db.query(QuizResponse.id).filter(QuizResponse.poll_id == poll.id, QuizResponse.voter_hash == digest).first():
+        raise HTTPException(status_code=409, detail="You have already responded to this poll")
+
+    if poll.mode == "quiz":
+        correct_ids = [option.id for option in options if option.is_correct]
+        points, is_correct = score_quiz(
+            poll.selection_mode, bool(poll.partial_credit), correct_ids, chosen, poll.max_points
+        )
+        max_points = poll.max_points
+        user_id: Optional[str] = student.id
+    else:
+        points, is_correct, max_points = 0.0, None, 0.0
+        user_id = None if poll.is_anonymous else student.id
+
+    db.add(
+        QuizResponse(
+            id=str(uuid.uuid4()),
+            poll_id=poll.id,
+            user_id=user_id,
+            voter_hash=digest,
+            class_session_id=poll.class_session_id,
+            selected_option_ids=chosen,
+            is_correct=is_correct,
+            points_earned=points,
+            max_points=max_points,
+            submitted_at=now,
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="You have already responded to this poll")
+
+    _publish_tally(db, poll)
+    return _poll_item(db, student, poll)
+
+
+@app.get("/api/teacher/polls/{poll_id}/results", response_model=PollResultsResponse)
+def get_poll_results(
+    poll_id: str,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Histogram plus every named response. Anonymous polls have no named rows."""
+    poll = _teacher_poll(db, teacher, poll_id)
+    rows: List[PollResultRow] = []
+    responses = (
+        db.query(QuizResponse)
+        .filter(QuizResponse.poll_id == poll.id, QuizResponse.user_id.isnot(None))
+        .order_by(QuizResponse.submitted_at)
+        .all()
+    )
+    for response in responses:
+        student = db.get(User, response.user_id)
+        rows.append(
+            PollResultRow(
+                student_id=response.user_id,
+                student_name=student.name if student else "",
+                group=(student.group or "") if student else "",
+                selected_option_ids=list(response.selected_option_ids or []),
+                points_earned=response.points_earned if poll.mode == "quiz" else None,
+                is_correct=response.is_correct,
+                submitted_at=ensure_utc(response.submitted_at),
+            )
+        )
+    return PollResultsResponse(poll=_poll_item(db, teacher, poll), responses=rows)
+
+
+def _student_quiz_entries(db: Session, student: User) -> Dict[str, List[QuizEntryItem]]:
+    """Graded quiz responses by subject. Only closed quizzes count, so a score never leaks while a quiz is open."""
+    rows = (
+        db.query(QuizResponse, LivePoll)
+        .join(LivePoll, LivePoll.id == QuizResponse.poll_id)
+        .filter(
+            QuizResponse.user_id == student.id,
+            LivePoll.mode == "quiz",
+            LivePoll.status == "closed",
+        )
+        .order_by(QuizResponse.submitted_at.desc())
+        .all()
+    )
+    by_subject: Dict[str, List[QuizEntryItem]] = defaultdict(list)
+    for response, poll in rows:
+        by_subject[subject_key(poll.subject)].append(
+            QuizEntryItem(
+                poll_id=poll.id,
+                question=poll.question,
+                points_earned=response.points_earned,
+                max_points=response.max_points,
+                submitted_at=ensure_utc(response.submitted_at),
+            )
+        )
+    return by_subject
 
 
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.

@@ -13,6 +13,7 @@ import ScheduleList from '../components/ScheduleList'
 import StudentActivityScores from '../components/StudentActivityScores'
 import StudentLabProgress from '../components/StudentLabProgress'
 import StudentLabQueuePanel from '../components/StudentLabQueuePanel'
+import StudentPollPanel from '../components/StudentPollPanel'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
@@ -21,6 +22,7 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { getStudentBroadcasts, parseBroadcastItem } from '../services/broadcastService'
 import { parseBonusAwardedEvent } from '../services/bonusPointService'
 import { parseDeferredTicketId, parseQueueCalledEvent } from '../services/labQueueService'
+import { parsePollOpenedEvent } from '../services/pollService'
 import { GeolocationError, type GeoPoint } from '../services/geolocationService'
 import { sendBrowserNotification } from '../services/notificationService'
 import { getStudentSchedule } from '../services/studentService'
@@ -30,6 +32,7 @@ import { getActiveClasses, getRelevantClass } from '../utils/classTime'
 import { broadcastTitle } from '../utils/broadcasts'
 import { bonusToastMessage } from '../utils/bonusPoints'
 import { calledNotification, deferredToastMessage, isLabClassType } from '../utils/labQueue'
+import { pollOpenedToast } from '../utils/polls'
 import { uniqueSubjects } from '../utils/resources'
 import {
   buildBuildingPresets,
@@ -56,6 +59,7 @@ export default function DashboardPage({
   const [detailsItem, setDetailsItem] = useState<ScheduleItem | null>(null)
   const [activityKey, setActivityKey] = useState(0)
   const [queueKey, setQueueKey] = useState(0)
+  const [pollKey, setPollKey] = useState(0)
   const [overrideState, setOverrideState] = useState<LocationOverrideState>({
     mode: 'gps',
   })
@@ -84,6 +88,17 @@ export default function DashboardPage({
       // Only the student sent to the back gets this on the user socket; everyone else follows the lab socket.
       if (parseDeferredTicketId(event.payload)) setToastMessage(deferredToastMessage())
       setQueueKey((prev) => prev + 1)
+      return
+    }
+    if (event.type === 'poll.opened') {
+      // A poll or quiz opened in one of the student's checked-in classes: a toast, a browser notification, and a fresh poll view.
+      const opened = parsePollOpenedEvent(event.payload)
+      if (opened) {
+        const alert = pollOpenedToast(opened)
+        setToastMessage(alert.title)
+        sendBrowserNotification(alert.title, { body: alert.body, tag: `poll-${opened.pollId}` })
+      }
+      setPollKey((prev) => prev + 1)
       return
     }
     if (event.type === 'broadcast.deleted') {
@@ -185,6 +200,12 @@ export default function DashboardPage({
     [liveItems, now],
   )
 
+  // The class running now is where a live poll or quiz is answered.
+  const activePollClass = useMemo(
+    () => getActiveClasses(liveItems, now)[0] ?? null,
+    [liveItems, now],
+  )
+
   // Labs running now from the student's own schedule. The queue panel adds visiting labs itself.
   const activeHomeLabs = useMemo(
     () => getActiveClasses(liveItems, now).filter((item) => isLabClassType(item.class_type)),
@@ -280,6 +301,12 @@ export default function DashboardPage({
         <h2>Lab demo queue</h2>
         <StudentLabQueuePanel homeLabs={activeHomeLabs} refreshKey={queueKey} />
       </section>
+      {activePollClass && (
+        <section className="dashboard-card">
+          <h2>Live poll or quiz</h2>
+          <StudentPollPanel classId={activePollClass.class_id} refreshKey={pollKey} />
+        </section>
+      )}
       <section className="dashboard-card">
         <h2>Subject activity &amp; scores</h2>
         <p className="intro">Bonus points from in-class activity, counted per subject.</p>

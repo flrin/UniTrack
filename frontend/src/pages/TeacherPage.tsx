@@ -6,6 +6,7 @@ import ClassDetailDrawer from '../components/ClassDetailDrawer'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import LabMatrixGrid from '../components/LabMatrixGrid'
 import TeacherLabQueuePanel from '../components/TeacherLabQueuePanel'
+import TeacherPollPanel from '../components/TeacherPollPanel'
 import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -218,6 +219,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           {isLabClassType(selected.class_type) && (
             <TeacherLabQueuePanel classId={selected.id} group={selected.group} subject={selected.subject} />
           )}
+          <TeacherPollPanel classId={selected.id} classType={selected.class_type ?? null} />
         </section>
       )}
 
