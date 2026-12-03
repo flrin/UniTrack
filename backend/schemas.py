@@ -208,3 +208,36 @@ class TeacherOverridePayload(BaseModel):
     student_id: Optional[str] = None
     user_id: Optional[str] = None
     status: Optional[str] = "Present"
+
+
+NewsCategory = Literal["Scholarships", "Internships", "Tuition/Admin", "Schedule/Exams", "General"]
+
+
+class AnnouncementItem(BaseModel):
+    """One faculty announcement, with the caller's read state."""
+
+    id: str
+    title: str
+    summary: Optional[str] = None
+    url: str
+    language: str
+    source_section: str
+    category: str
+    published_at: Optional[datetime] = None
+    scraped_at: datetime
+    is_read: bool = False
+
+
+class NewsFeedResponse(BaseModel):
+    items: List[AnnouncementItem]
+    unread_count: int
+
+
+class NewsReadResult(BaseModel):
+    unread_count: int
+
+
+class NewsRefreshResult(BaseModel):
+    created: int
+    total: int
+    failed_sources: List[str] = Field(default_factory=list)

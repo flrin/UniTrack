@@ -125,3 +125,36 @@ class TravelTimeCache(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+
+class FacultyAnnouncement(Base):
+    """One faculty announcement scraped from cs.ubbcluj.ro (article, sidebar notice or RSS item)."""
+
+    __tablename__ = "faculty_announcements"
+
+    id = Column(String, primary_key=True)  # sha256 of the canonical URL; see news_scraper.news_item_id
+    title = Column(String, nullable=False)
+    summary = Column(String, nullable=True)
+    url = Column(String, nullable=False)
+    language = Column(String, nullable=False, index=True)  # "ro" | "en"
+    source_section = Column(String, nullable=False)  # "main_ro" | "students_ro" | "news_en" | "sidebar" | "rss"
+    category = Column(String, nullable=False, index=True)
+    published_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    scraped_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class UserAnnouncementRead(Base):
+    """Read state per user and announcement."""
+
+    __tablename__ = "user_announcement_reads"
+    __table_args__ = (UniqueConstraint("user_id", "announcement_id", name="uq_user_announcement_read"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    announcement_id = Column(
+        String,
+        ForeignKey("faculty_announcements.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    read_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

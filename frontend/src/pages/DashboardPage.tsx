@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import AppHeader from '../components/AppHeader'
 import CommuteAlertCard from '../components/CommuteAlertCard'
+import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import LocationOverridePanel from '../components/LocationOverridePanel'
 import MapView from '../components/MapView'
@@ -226,6 +227,7 @@ export default function DashboardPage({
         )}
       </section>
       <FreeClassroomFinder />
+      <FacultyNewsFeed />
     </main>
   )
 }

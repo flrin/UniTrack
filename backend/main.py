@@ -1,24 +1,34 @@
+import asyncio
+import contextlib
+import logging
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional, Set
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from commute import build_commute_legs
-from database import Base, engine, get_db
-from models import AttendanceRecord, Classroom, ClassSession, TeamsChannel, User
+from database import Base, SessionLocal, engine, get_db
+from models import AttendanceRecord, Classroom, ClassSession, FacultyAnnouncement, TeamsChannel, User, UserAnnouncementRead
 from room_availability import compute_availability, format_minute_of_day, load_busy_slots
 from schemas import (
+    AnnouncementItem,
     CheckInPayload,
     ClassroomItem,
     CommuteLegItem,
     FreeRoomItem,
+    NewsCategory,
+    NewsFeedResponse,
+    NewsReadResult,
+    NewsRefreshResult,
     RosterStudentItem,
     StudentConfigPayload,
     StudentScheduleItem,
@@ -27,6 +37,7 @@ from schemas import (
     TeacherTeamsUpsertPayload,
     TeamsChannelSummary,
 )
+from news_scraper import NewsSourceError, refresh_faculty_news
 from scraper import (
     ensure_year_code_loaded,
     get_teaching_week_for_date,
@@ -50,7 +61,51 @@ from utils import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="UniTrack API", version="0.1.0")
+logger = logging.getLogger(__name__)
+
+
+def _news_refresh_minutes() -> int:
+    """NEWS_REFRESH_MINUTES: background refresh interval for faculty news. 0 disables it."""
+    raw = os.getenv("NEWS_REFRESH_MINUTES", "120").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 120
+
+
+def _run_news_refresh_once() -> None:
+    db = SessionLocal()
+    try:
+        refresh_faculty_news(db)
+    except NewsSourceError as exc:
+        logger.warning("Scheduled faculty news refresh skipped: %s", exc)
+    except Exception:
+        logger.exception("Scheduled faculty news refresh failed")
+    finally:
+        db.close()
+
+
+async def _news_refresh_loop(interval_seconds: float) -> None:
+    while True:
+        # Runs in a worker thread so blocking HTTP and SQLite calls never stall the event loop.
+        await asyncio.to_thread(_run_news_refresh_once)
+        await asyncio.sleep(interval_seconds)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    minutes = _news_refresh_minutes()
+    task = asyncio.create_task(_news_refresh_loop(minutes * 60)) if minutes > 0 else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="UniTrack API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -1121,3 +1176,140 @@ def list_student_commutes(
     legs = build_commute_legs(db, sessions, buffer, api_key=api_key)
     db.commit()  # persists any new Distance Matrix cache rows
     return legs
+
+
+# ---------------------------------------------------------------------------
+# Faculty news (feature 04)
+# ---------------------------------------------------------------------------
+
+def _announcement_item(row: FacultyAnnouncement, is_read: bool) -> AnnouncementItem:
+    return AnnouncementItem(
+        id=row.id,
+        title=row.title,
+        summary=row.summary,
+        url=row.url,
+        language=row.language,
+        source_section=row.source_section,
+        category=row.category,
+        published_at=ensure_utc(row.published_at) if row.published_at else None,
+        scraped_at=ensure_utc(row.scraped_at),
+        is_read=is_read,
+    )
+
+
+def _unread_news_count(db: Session, user_id: str) -> int:
+    read_ids = select(UserAnnouncementRead.announcement_id).where(UserAnnouncementRead.user_id == user_id)
+    count = db.query(func.count(FacultyAnnouncement.id)).filter(~FacultyAnnouncement.id.in_(read_ids)).scalar()
+    return int(count or 0)
+
+
+def _require_user(db: Session, user_id: str) -> None:
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+
+
+@app.get("/api/news", response_model=NewsFeedResponse)
+def list_faculty_news(
+    category: Optional[NewsCategory] = Query(None),
+    language: Literal["ro", "en", "all"] = Query("all"),
+    unread_only: bool = Query(False),
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+) -> NewsFeedResponse:
+    """Announcements, newest first. unread_count covers all announcements, ignoring the filters."""
+    query = db.query(FacultyAnnouncement, UserAnnouncementRead.id.isnot(None).label("is_read")).outerjoin(
+        UserAnnouncementRead,
+        and_(
+            UserAnnouncementRead.announcement_id == FacultyAnnouncement.id,
+            UserAnnouncementRead.user_id == user_id,
+        ),
+    )
+    if category is not None:
+        query = query.filter(FacultyAnnouncement.category == category)
+    if language != "all":
+        query = query.filter(FacultyAnnouncement.language == language)
+    if unread_only:
+        query = query.filter(UserAnnouncementRead.id.is_(None))
+
+    rows = (
+        query.order_by(
+            func.coalesce(FacultyAnnouncement.published_at, FacultyAnnouncement.scraped_at).desc(),
+            FacultyAnnouncement.id,
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return NewsFeedResponse(
+        items=[_announcement_item(row, bool(is_read)) for row, is_read in rows],
+        unread_count=_unread_news_count(db, user_id),
+    )
+
+
+@app.post("/api/news/read-all", response_model=NewsReadResult)
+def mark_all_faculty_news_read(
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+) -> NewsReadResult:
+    _require_user(db, user_id)
+    read_ids = select(UserAnnouncementRead.announcement_id).where(UserAnnouncementRead.user_id == user_id)
+    unread_ids = [row[0] for row in db.query(FacultyAnnouncement.id).filter(~FacultyAnnouncement.id.in_(read_ids)).all()]
+    now = datetime.now(timezone.utc)
+    db.add_all(
+        UserAnnouncementRead(user_id=user_id, announcement_id=announcement_id, read_at=now)
+        for announcement_id in unread_ids
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent request marked some of these read first; the remaining state is still correct.
+        db.rollback()
+    return NewsReadResult(unread_count=_unread_news_count(db, user_id))
+
+
+@app.post("/api/news/{announcement_id}/read", response_model=NewsReadResult)
+def mark_faculty_news_read(
+    announcement_id: str,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+) -> NewsReadResult:
+    """Idempotent: marking an already-read item succeeds without writing a second row."""
+    _require_user(db, user_id)
+    if db.get(FacultyAnnouncement, announcement_id) is None:
+        raise HTTPException(status_code=404, detail="Announcement not found")
+    already_read = (
+        db.query(UserAnnouncementRead.id)
+        .filter(
+            UserAnnouncementRead.user_id == user_id,
+            UserAnnouncementRead.announcement_id == announcement_id,
+        )
+        .first()
+    )
+    if already_read is None:
+        db.add(
+            UserAnnouncementRead(
+                user_id=user_id,
+                announcement_id=announcement_id,
+                read_at=datetime.now(timezone.utc),
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()  # a concurrent request inserted the same row
+    return NewsReadResult(unread_count=_unread_news_count(db, user_id))
+
+
+@app.post("/api/news/refresh", response_model=NewsRefreshResult)
+def trigger_faculty_news_refresh(
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+) -> NewsRefreshResult:
+    """Scrapes cs.ubbcluj.ro now. 502 only when every required source failed."""
+    try:
+        result = refresh_faculty_news(db)
+    except NewsSourceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return NewsRefreshResult(**result)

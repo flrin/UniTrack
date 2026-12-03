@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
 import StudentRoster from '../components/StudentRoster'
+import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
 import TeamsChannelBadge from '../components/TeamsChannelBadge'
@@ -199,6 +200,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
         />
       )}
       <FreeClassroomFinder />
+      <FacultyNewsFeed />
     </main>
   )
 }
