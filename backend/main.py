@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import re
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -10,7 +11,7 @@ from collections import defaultdict
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import httpx
-from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, UploadFile, WebSocket
+from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import and_, func, or_, select
@@ -96,6 +97,7 @@ from office_hours import (
 )
 from models import OfficeHourBooking, OfficeHourRule
 from schemas import (
+    CalendarTokenResponse,
     OfficeHourBookingItem,
     OfficeHourBookingPayload,
     OfficeHourCancelPayload,
@@ -105,6 +107,7 @@ from schemas import (
     OfficeHourTeacherItem,
 )
 from utils import get_campus_timezone
+from calendar_feed import CalendarEvent, build_calendar
 from exams import (
     OPTIONAL_SCOPE,
     RETAKE_POOL,
@@ -152,6 +155,7 @@ from signed_urls import make_download_token, verify_download_token
 from storage import delete_stored_file, file_path, is_inline, save_upload
 from broadcasts import (
     BROADCAST_HISTORY_DAYS,
+    active_overrides,
     apply_overrides_to_busy_slots,
     effective_signature,
     effective_state,
@@ -239,7 +243,7 @@ Base.metadata.create_all(bind=engine)
 
 
 def _add_missing_columns() -> None:
-    """create_all only creates new tables. Adds the column feature 09 added to an existing attendance_records table."""
+    """create_all only creates new tables. Adds the columns features 09 and 15 added to existing tables."""
     from sqlalchemy import inspect as sa_inspect, text
 
     columns = {column["name"] for column in sa_inspect(engine).get_columns("attendance_records")}
@@ -248,6 +252,14 @@ def _add_missing_columns() -> None:
             connection.execute(
                 text("ALTER TABLE attendance_records ADD COLUMN is_makeup_visit BOOLEAN NOT NULL DEFAULT FALSE")
             )
+
+    user_columns = {column["name"] for column in sa_inspect(engine).get_columns("users")}
+    if "calendar_token" not in user_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE users ADD COLUMN calendar_token VARCHAR"))
+    # Idempotent. Gives existing databases the unique index that unique=True creates on new ones.
+    with engine.begin() as connection:
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_calendar_token ON users (calendar_token)"))
 
 
 _add_missing_columns()
@@ -4377,6 +4389,11 @@ def _exam_is_for_student(exam: ExamSession, student: User, optional_keys: Set[st
     return _is_student_in_group(student.group, exam.target_scope)
 
 
+def _is_pinned_retake(exam: ExamSession, pinned_keys: Set[str]) -> bool:
+    """A retake of a subject the student pinned from an earlier year."""
+    return subject_key(exam.subject) in pinned_keys and (exam.exam_type == "Retake" or exam.target_scope == RETAKE_POOL)
+
+
 @app.get("/api/student/exams", response_model=StudentExamsResponse)
 def list_student_exams(
     student: User = Depends(get_current_student),
@@ -4394,9 +4411,7 @@ def list_student_exams(
     items: List[StudentExamItem] = []
     upcoming = db.query(ExamSession).filter(ExamSession.end_time >= now).order_by(ExamSession.start_time).all()
     for exam in upcoming:
-        pinned_match = subject_key(exam.subject) in pinned_keys and (
-            exam.exam_type == "Retake" or exam.target_scope == RETAKE_POOL
-        )
+        pinned_match = _is_pinned_retake(exam, pinned_keys)
         if not (pinned_match or _exam_is_for_student(exam, student, optional_keys)):
             continue
         splits = list(exam.seat_splits or [])
@@ -4860,6 +4875,294 @@ def download_office_hour_invite(
         content=ics,
         media_type="text/calendar; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="consultatii-{booking.id}.ics"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Live calendar subscription (feature 15)
+# ---------------------------------------------------------------------------
+
+CALENDAR_PAST_DAYS = 14
+CALENDAR_FUTURE_DAYS = 180
+CALENDAR_CANCELLED_DAYS = 14
+
+
+def _calendar_window(now: datetime) -> Tuple[datetime, datetime]:
+    """The feed spans 14 days back and 180 days ahead, so one subscription covers the rest of the term."""
+    return now - timedelta(days=CALENDAR_PAST_DAYS), now + timedelta(days=CALENDAR_FUTURE_DAYS)
+
+
+def get_or_create_calendar_token(db: Session, user: User) -> str:
+    """The secret in a feed URL. It is separate from the login UUID, so a shared URL never grants API access."""
+    if not user.calendar_token:
+        user.calendar_token = secrets.token_urlsafe(32)
+        db.commit()
+        db.refresh(user)
+    return user.calendar_token
+
+
+def _calendar_token_response(request: Request, token: str) -> CalendarTokenResponse:
+    base = (os.getenv("PUBLIC_API_BASE_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    feed_url = f"{base}/api/calendar/{token}.ics"
+    return CalendarTokenResponse(
+        calendar_token=token,
+        feed_url=feed_url,
+        webcal_url=re.sub(r"^https?://", "webcal://", feed_url),
+    )
+
+
+def _calendar_user(db: Session, user_id: str) -> User:
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    return user
+
+
+@app.get("/api/calendar/token", response_model=CalendarTokenResponse)
+def get_calendar_token(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    user = _calendar_user(db, user_id)
+    return _calendar_token_response(request, get_or_create_calendar_token(db, user))
+
+
+@app.post("/api/calendar/token/rotate", response_model=CalendarTokenResponse)
+def rotate_calendar_token(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Issues a new token. The previous feed URL returns 404 from now on."""
+    user = _calendar_user(db, user_id)
+    user.calendar_token = secrets.token_urlsafe(32)
+    db.commit()
+    db.refresh(user)
+    return _calendar_token_response(request, user.calendar_token)
+
+
+def _join_lines(lines: List[Optional[str]]) -> str:
+    return "\n".join(line for line in lines if line)
+
+
+def _class_calendar_event(
+    db: Session,
+    session: ClassSession,
+    now: datetime,
+    sibling_ids: List[str],
+    teams_cache: Dict[str, List[TeamsChannel]],
+    groups: Optional[str] = None,
+) -> CalendarEvent:
+    """One VEVENT for a class. Room moves, delays and cancellations come from the effective values (feature 05)."""
+    state = effective_state(db, session, sibling_ids)
+    start, end = effective_times(session, state)
+    overrides = active_overrides(db, sibling_ids)
+    teams = _resolve_teams_for_session(db, session, teams_cache)
+    scheduled_room = (session.room or "").strip() or None
+    class_type = session.class_type.strip() if session.class_type and session.class_type.strip() else None
+    newest_note = overrides[-1].message if overrides else None
+    return CalendarEvent(
+        uid=f"class-{min(sibling_ids)}@unitrack.local",
+        summary=f"[CANCELLED] {session.subject}" if state.is_cancelled else session.subject,
+        start=start,
+        end=end,
+        dtstamp=now,
+        location=" - ".join(part for part in [state.room, state.building_name] if part),
+        description=_join_lines(
+            [
+                f"Groups: {groups}" if groups else None,
+                f"[Delayed +{state.delay_minutes}m]" if state.delay_minutes else None,
+                f"Room moved from {scheduled_room}"
+                if state.room and scheduled_room and state.room != scheduled_room
+                else None,
+                f"Teacher note: {newest_note}" if newest_note else None,
+                f"Teams code: {teams.team_code}" if teams and teams.team_code else None,
+                f"Teams channel: {teams.channel_url}" if teams and teams.channel_url else None,
+            ]
+        ),
+        categories=class_type,
+        cancelled=state.is_cancelled,
+        sequence=len(overrides),
+        last_modified=ensure_utc(overrides[-1].created_at) if overrides else None,
+    )
+
+
+def _exam_calendar_event(exam: ExamSession, now: datetime, room_for_me: Optional[str] = None) -> CalendarEvent:
+    """Exams carry no revision counter, so SEQUENCE stays 0. Calendar apps re-read the full feed."""
+    splits = exam.seat_splits or []
+    return CalendarEvent(
+        uid=f"exam-{exam.id}@unitrack.local",
+        summary=f"[{exam.exam_type}] {exam.subject}",
+        start=ensure_utc(exam.start_time),
+        end=ensure_utc(exam.end_time),
+        dtstamp=now,
+        location=" - ".join(part for part in [room_for_me or exam.primary_room, exam.building_name] if part),
+        description=_join_lines(
+            [
+                f"Type: {exam.exam_type}",
+                f"Scope: {exam.target_scope}",
+                *[f"Seats {split['label']}: {split['room']}" for split in splits],
+                exam.seat_split_note,
+            ]
+        ),
+        last_modified=ensure_utc(exam.created_at),
+        alarms=["-P1D", "-PT2H"],
+    )
+
+
+def _office_hour_calendar_events(db: Session, user: User, now: datetime) -> List[CalendarEvent]:
+    """Confirmed consultations in the window, plus cancellations from the last 14 days, for teachers and students."""
+    window_start, window_end = _calendar_window(now)
+    cancelled_since = now - timedelta(days=CALENDAR_CANCELLED_DAYS)
+    rows = (
+        db.query(OfficeHourBooking)
+        .filter(
+            or_(OfficeHourBooking.teacher_id == user.id, OfficeHourBooking.student_id == user.id),
+            OfficeHourBooking.slot_end >= window_start,
+            OfficeHourBooking.slot_start < window_end,
+        )
+        .order_by(OfficeHourBooking.slot_start)
+        .all()
+    )
+    events: List[CalendarEvent] = []
+    for booking in rows:
+        cancelled = booking.status != "confirmed"
+        if cancelled and ensure_utc(booking.slot_start) < cancelled_since:
+            continue
+        teacher, student = _office_hour_participants(db, booking)
+        counterpart = student if user.id == booking.teacher_id else teacher
+        name = counterpart.name if counterpart else "Unknown"
+        events.append(
+            CalendarEvent(
+                uid=f"officehour-{booking.id}@unitrack.local",
+                summary=f"[CANCELLED] Office Hours: {name}" if cancelled else f"Office Hours: {name}",
+                start=ensure_utc(booking.slot_start),
+                end=ensure_utc(booking.slot_end),
+                dtstamp=now,
+                location=booking.location_detail,
+                description=_join_lines(
+                    [
+                        f"Agenda: {booking.agenda_note}",
+                        f"Cancelled by {booking.cancelled_by}" if cancelled and booking.cancelled_by else None,
+                        f"Reason: {booking.cancellation_reason}" if cancelled and booking.cancellation_reason else None,
+                    ]
+                ),
+                cancelled=cancelled,
+                # A cancelled booking bumps SEQUENCE so clients that stored the confirmed event accept the change.
+                sequence=1 if cancelled else 0,
+                alarms=[] if cancelled else ["-PT15M"],
+            )
+        )
+    return events
+
+
+def _student_calendar_events(db: Session, user: User, now: datetime) -> List[CalendarEvent]:
+    window_start, window_end = _calendar_window(now)
+    events: List[CalendarEvent] = []
+    if user.group:
+        ensure_year_code_loaded(db, user.group)
+        sessions: List[ClassSession] = (
+            _student_sessions_query(db, user)
+            .filter(ClassSession.end_time >= window_start, ClassSession.start_time < window_end)
+            .order_by(ClassSession.start_time)
+            .all()
+        )
+        teams_cache: Dict[str, List[TeamsChannel]] = {}
+        seen: Set[str] = set()
+        for session in sessions:
+            # Subgroup rows of one lecture share a canonical id, so they collapse into one event.
+            sibling_ids = get_sibling_session_ids(db, session)
+            if sibling_ids[0] in seen:
+                continue
+            seen.add(sibling_ids[0])
+            events.append(_class_calendar_event(db, session, now, sibling_ids, teams_cache))
+
+        pinned_keys = {subject_key(name) for name in _pinned_subjects(db, user)}
+        optional_keys = {subject_key(name) for name in (user.optionals or []) if name and name.strip()}
+        components = parse_group_components(user.group)
+        exams = (
+            db.query(ExamSession)
+            .filter(ExamSession.end_time >= window_start, ExamSession.start_time < window_end)
+            .order_by(ExamSession.start_time)
+            .all()
+        )
+        for exam in exams:
+            if not (_is_pinned_retake(exam, pinned_keys) or _exam_is_for_student(exam, user, optional_keys)):
+                continue
+            room = resolve_seat(
+                list(exam.seat_splits or []),
+                user.group,
+                components.get("base_group", ""),
+                components.get("year_code"),
+            )
+            events.append(_exam_calendar_event(exam, now, room))
+
+    events.extend(_office_hour_calendar_events(db, user, now))
+    return events
+
+
+def _teacher_calendar_events(db: Session, user: User, now: datetime) -> List[CalendarEvent]:
+    window_start, window_end = _calendar_window(now)
+    events: List[CalendarEvent] = []
+
+    candidates: List[ClassSession] = (
+        db.query(ClassSession)
+        .filter(ClassSession.end_time >= window_start, ClassSession.start_time < window_end)
+        .order_by(ClassSession.start_time)
+        .all()
+    )
+    # Sibling rows of one lecture collapse into one event, labelled with every group that attends it.
+    lectures: Dict[str, Tuple[List[str], List[ClassSession]]] = {}
+    for session in candidates:
+        if not _is_teacher_assigned_to_class(user, session):
+            continue
+        siblings = get_sibling_session_ids(db, session)
+        lectures.setdefault(siblings[0], (siblings, []))[1].append(session)
+
+    teams_cache: Dict[str, List[TeamsChannel]] = {}
+    for key, (siblings, rows) in lectures.items():
+        representative = next((s for s in rows if s.id == key), rows[0])
+        groups = sorted({s.required_group.strip() for s in rows if s.required_group and s.required_group.strip()})
+        events.append(
+            _class_calendar_event(
+                db, representative, now, siblings, teams_cache, groups=", ".join(groups) or None
+            )
+        )
+
+    taught = _taught_subject_keys(db, user)
+    exams = (
+        db.query(ExamSession)
+        .filter(ExamSession.end_time >= window_start, ExamSession.start_time < window_end)
+        .order_by(ExamSession.start_time)
+        .all()
+    )
+    for exam in exams:
+        if exam.teacher_id == user.id or subject_key(exam.subject) in taught:
+            events.append(_exam_calendar_event(exam, now))
+
+    events.extend(_office_hour_calendar_events(db, user, now))
+    return events
+
+
+@app.get("/api/calendar/{feed_token}.ics")
+def get_calendar_feed(feed_token: str, db: Session = Depends(get_db)):
+    """The live feed. Authenticated only by the unguessable token in the URL, so calendar apps can poll it without headers."""
+    user: Optional[User] = db.query(User).filter(User.calendar_token == feed_token).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Calendar feed not found")
+    now = datetime.now(timezone.utc)
+    if user.role == "teacher":
+        events = _teacher_calendar_events(db, user, now)
+    else:
+        events = _student_calendar_events(db, user, now)
+    return Response(
+        content=build_calendar(f"UniTrack Schedule ({user.name})", events),
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": 'inline; filename="unitrack-schedule.ics"',
+            "Cache-Control": "no-cache, max-age=300",
+        },
     )
 
 
