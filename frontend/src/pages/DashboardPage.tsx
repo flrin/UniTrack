@@ -15,6 +15,7 @@ import StudentLabProgress from '../components/StudentLabProgress'
 import StudentLabQueuePanel from '../components/StudentLabQueuePanel'
 import ElectiveReviewsPanel from '../components/ElectiveReviewsPanel'
 import StudentExamTracker from '../components/StudentExamTracker'
+import OfficeHoursBookingPanel from '../components/OfficeHoursBookingPanel'
 import QAWallPanel from '../components/QAWallPanel'
 import StudentPollPanel from '../components/StudentPollPanel'
 import ToastBanner from '../components/ToastBanner'
@@ -334,6 +335,10 @@ export default function DashboardPage({
       <section className="dashboard-card">
         <h2>Exams &amp; retakes</h2>
         <StudentExamTracker />
+      </section>
+      <section className="dashboard-card">
+        <h2>Office hours</h2>
+        <OfficeHoursBookingPanel />
       </section>
       <NotificationPermissionBar />
       <CommuteAlertCard />
