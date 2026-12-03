@@ -1,0 +1,152 @@
+.broadcast-card {
+  margin-top: 24px;
+}
+
+.broadcast-heading {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+
+.broadcast-subheading {
+  margin: 18px 0 8px;
+  font-size: 0.95rem;
+}
+
+.broadcast-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.broadcast-preset {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.broadcast-preset--active {
+  background: #0ea5e9;
+  border-color: #0ea5e9;
+  color: #fff;
+}
+
+.broadcast-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.broadcast-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.broadcast-field textarea,
+.broadcast-field input,
+.broadcast-field select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font: inherit;
+}
+
+.broadcast-checkbox {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+}
+
+.broadcast-hint {
+  margin: 0;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.broadcast-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.broadcast-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.broadcast-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.broadcast-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.broadcast-subject {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.broadcast-message {
+  margin: 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.broadcast-meta {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.broadcast-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.broadcast-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.broadcast-badge--info {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.broadcast-badge--alert {
+  background: #ffe4e6;
+  color: #be123c;
+}
+
+.broadcast-feed {
+  margin-top: 18px;
+}

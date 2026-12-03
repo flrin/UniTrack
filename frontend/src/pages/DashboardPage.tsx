@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import AppHeader from '../components/AppHeader'
+import BroadcastFeed from '../components/BroadcastFeed'
 import CommuteAlertCard from '../components/CommuteAlertCard'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -7,13 +8,19 @@ import LocationOverridePanel from '../components/LocationOverridePanel'
 import MapView from '../components/MapView'
 import NotificationPermissionBar from '../components/NotificationPermissionBar'
 import ScheduleList from '../components/ScheduleList'
+import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
 import { useNow } from '../hooks/useNow'
+import { useWebSocket } from '../hooks/useWebSocket'
+import { getStudentBroadcasts, parseBroadcastItem } from '../services/broadcastService'
 import { GeolocationError, type GeoPoint } from '../services/geolocationService'
+import { sendBrowserNotification } from '../services/notificationService'
 import { getStudentSchedule } from '../services/studentService'
+import type { BroadcastItem, RealtimeEnvelope } from '../types/broadcast'
 import type { ScheduleItem, StudentConfig } from '../types/student'
 import { getActiveClasses, getRelevantClass } from '../utils/classTime'
+import { broadcastTitle } from '../utils/broadcasts'
 import {
   buildBuildingPresets,
   findMatchingBuildingPreset,
@@ -33,10 +40,29 @@ export default function DashboardPage({
   const [schedule, setSchedule] = useState<ScheduleItem[]>([])
   const [isLoadingSchedule, setIsLoadingSchedule] = useState(true)
   const [scheduleError, setScheduleError] = useState<Error | null>(null)
+  const [broadcasts, setBroadcasts] = useState<BroadcastItem[]>([])
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [overrideState, setOverrideState] = useState<LocationOverrideState>({
     mode: 'gps',
   })
   const now = useNow()
+
+  // A new broadcast shows a toast and a browser notification. Either broadcast event refetches the data.
+  const handleRealtime = (event: RealtimeEnvelope) => {
+    if (event.type === 'broadcast.deleted') {
+      setRefreshKey((prev) => prev + 1)
+      return
+    }
+    if (event.type !== 'broadcast.created') return
+    const item = parseBroadcastItem(event.payload)
+    if (!item) return
+    const title = broadcastTitle(item)
+    setToastMessage(title)
+    sendBrowserNotification(title, { body: item.message, tag: `broadcast-${item.id}` })
+    setRefreshKey((prev) => prev + 1)
+  }
+  useWebSocket('/ws/user', handleRealtime)
 
   const buildingPresets = useMemo(
     () => buildBuildingPresets(schedule),
@@ -52,12 +78,15 @@ export default function DashboardPage({
     return preset ? { lat: preset.lat, lng: preset.lng } : null
   }, [overrideState, buildingPresets])
 
+  // Cancelled classes take no attendance check-ins, so the heartbeat skips them.
+  const activeSchedule = useMemo(() => schedule.filter((item) => !item.is_cancelled), [schedule])
+
   const {
     statuses,
     location,
     lastCheckIns,
     error: heartbeatError,
-  } = useAttendanceHeartbeat(schedule, { locationOverride })
+  } = useAttendanceHeartbeat(activeSchedule, { locationOverride })
   const optionalsKey = JSON.stringify(config.optionals)
 
   useEffect(() => {
@@ -80,7 +109,23 @@ export default function DashboardPage({
     return () => {
       controller.abort()
     }
-  }, [config.group, optionalsKey])
+  }, [config.group, optionalsKey, refreshKey])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    getStudentBroadcasts({ signal: controller.signal })
+      .then((items) => {
+        if (!controller.signal.aborted) setBroadcasts(items)
+      })
+      .catch(() => {
+        // Announcements are optional; keep the last list that loaded.
+      })
+
+    return () => {
+      controller.abort()
+    }
+  }, [config.group, optionalsKey, refreshKey])
 
   // Show the status the heartbeat last got back from the backend.
   const scheduleWithStatus = useMemo(
@@ -88,14 +133,20 @@ export default function DashboardPage({
     [schedule, statuses],
   )
 
+  // Cancelled classes are not "current" or "next" for the map, the override panel, or the location check.
+  const liveItems = useMemo(
+    () => scheduleWithStatus.filter((item) => !item.is_cancelled),
+    [scheduleWithStatus],
+  )
+
   const relevantClass = useMemo(
-    () => getRelevantClass(scheduleWithStatus, now),
-    [scheduleWithStatus, now],
+    () => getRelevantClass(liveItems, now),
+    [liveItems, now],
   )
 
   const hasActiveClass = useMemo(
-    () => getActiveClasses(scheduleWithStatus, now).length > 0,
-    [scheduleWithStatus, now],
+    () => getActiveClasses(liveItems, now).length > 0,
+    [liveItems, now],
   )
 
   const relevantLastCheckIn = relevantClass
@@ -151,6 +202,9 @@ export default function DashboardPage({
     <main className="dashboard-page">
       <AppHeader group={config.group} onEditConfig={onEditConfig} onLogout={onLogout} />
       <WarningBanner />
+      {toastMessage && (
+        <ToastBanner message={toastMessage} onDismiss={() => setToastMessage(null)} />
+      )}
       <section className="dashboard-card">
         <h2>Today&apos;s classes</h2>
         <p className="intro">
@@ -172,6 +226,7 @@ export default function DashboardPage({
         ) : (
           !scheduleError && <ScheduleList items={scheduleWithStatus} />
         )}
+        <BroadcastFeed items={broadcasts} />
         {config.optionals.length > 0 && (
           <div className="selected-courses">
             <strong>Selected electives</strong>

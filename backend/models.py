@@ -158,3 +158,31 @@ class UserAnnouncementRead(Base):
         index=True,
     )
     read_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class SessionBroadcast(Base):
+    """A teacher broadcast for one class. Schedule overrides are derived from these rows at read time.
+
+    ClassSession rows stay as scraped, so refresh_schedule never has to undo an override. Soft-deleted
+    rows keep the audit trail and are skipped when effective values are computed.
+    """
+
+    __tablename__ = "session_broadcasts"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    class_session_id = Column(
+        String,
+        ForeignKey("class_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )  # canonical session id (see session_groups.canonical_session_id)
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    category = Column(String, nullable=False, default="general")  # general | room_change | delayed_start | cancelled
+    message = Column(String, nullable=False)
+    apply_schedule_override = Column(Boolean, nullable=False, default=False)
+    original_room = Column(String, nullable=True)
+    new_room = Column(String, nullable=True)
+    delay_minutes = Column(Integer, nullable=True)
+    is_cancelled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    is_deleted = Column(Boolean, nullable=False, default=False)

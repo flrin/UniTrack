@@ -81,6 +81,7 @@ A role-based web application for automated university attendance using HTML5 Geo
 *   **Backend:** FastAPI (Python), `uvicorn`, SQLAlchemy (SQLite default), Pydantic.
 *   **Scraping & Parsing:** `BeautifulSoup4` and `httpx` for HTML parsing, `pypdf` for parsing optional course PDFs, Google Maps Geocoding API (with campus building fallbacks).
 *   **Database Math:** Haversine formula on the backend to validate distances.
+*   **Real-time:** FastAPI WebSockets (`/ws/user`, `/ws/session/{class_id}`) served by one shared hub. The Vite dev server proxies `/ws` with `ws: true`. Clients reconnect with backoff.
 
 ## Project Structure
 ```text
@@ -286,6 +287,27 @@ Only Google results are cached, and entries older than 30 days are refreshed on 
 
 Both foreign keys use `ondelete="CASCADE"`. SQLite enforces that only when foreign-key enforcement is on.
 
+**SessionBroadcast (one row per teacher broadcast; deletes are soft, so history is kept)**
+
+```json
+{
+  "id": "uuid",
+  "class_session_id": "canonical id: the lowest id among lecture siblings",
+  "teacher_id": "uuid",
+  "category": "room_change", // "general" | "room_change" | "delayed_start" | "cancelled"
+  "message": "Laboratorul se muta in DC504.", // 1-500 characters, stripped
+  "apply_schedule_override": true, // false = message only; the schedule is untouched
+  "original_room": "DC508", // room the class had when the broadcast was sent
+  "new_room": "DC504", // set only for an applied room change
+  "delay_minutes": null, // 1-240, set only for an applied delayed start
+  "is_cancelled": false, // true only for an applied cancellation
+  "created_at": "2026-11-09T07:00:00Z",
+  "is_deleted": false
+}
+```
+
+Schedule effects are derived at read time, not written onto `ClassSession`. The effective room, delay, and cancellation come from the newest non-deleted applied broadcast of each kind for the class and its lecture siblings. Deleting a broadcast therefore reverts its effect with no repair step, and the scraped rows are never rewritten. A `general` notice never changes the schedule.
+
 ## API Contracts
 
 Frontend and Backend teams must adhere to these exact endpoints and payloads.
@@ -315,19 +337,27 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
     "subject": "Interactiunea om-calculator",
     "time": "10:00 AM - 12:00 PM",
     "building_name": "Univ Dimitrie Cantemir, etaj 5",
-    "room": "DC508",
+    "room": "DC504",
+    "scheduled_room": "DC508",
     "class_type": "Laborator",
-    "target_lat": 46.7729,
-    "target_lng": 23.6213,
+    "target_lat": 46.7730,
+    "target_lng": 23.6215,
     "start_time": "2026-10-30T08:00:00Z",
     "end_time": "2026-10-30T10:00:00Z",
     "status": "Pending",
-    "teams": null
+    "teams": null,
+    "effective_start_time": "2026-10-30T08:15:00Z",
+    "effective_end_time": "2026-10-30T10:15:00Z",
+    "delay_minutes": 15,
+    "is_cancelled": false,
+    "latest_broadcast": null
   }
 ]
 ```
 
 `teams` is the resolved Teams channel for the class (see [§7](#7-teams-channel-ms-teams-join-code)), or `null`.
+
+`room`, `target_lat`, and `target_lng` are the effective values after broadcasts. `scheduled_room` is the timetable room. `effective_start_time` and `effective_end_time` add the broadcast delay; `start_time` and `end_time` stay on the timetable. `latest_broadcast` is the newest non-deleted broadcast for the class, or `null` (see [§11](#11-teacher-broadcasts--live-updates)).
 
 ### 3. Student Geolocation Heartbeat (Fired every 60s)
 
@@ -499,17 +529,31 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`POST /api/news/refresh`:** scrapes now. **Response (200 OK):** `{"created": 2, "total": 41, "failed_sources": []}`. Returns `502` only when every required source failed.
 * **Background job:** started from FastAPI's `lifespan`. It runs at startup and then every `NEWS_REFRESH_MINUTES`. Failures are logged and the loop continues.
 
+### 11. Teacher Broadcasts & Live Updates
+
+* **`POST /api/teacher/broadcasts`** (teacher token, `201 Created`). Body: `{"class_id": "uuid", "category": "general | room_change | delayed_start | cancelled", "message": "1-500 characters", "apply_schedule_override": false, "new_room": "DC504", "delay_minutes": 15}`. Rules: `general` never changes the schedule. An applied `room_change` needs a `new_room` that exists in `Classroom` (otherwise `422`). An applied `delayed_start` needs `delay_minutes` from 1 to 240. A `cancelled` broadcast takes no room or delay. Lecture broadcasts are stored on the canonical id, so every subgroup receives them. Pushes `broadcast.created` to enrolled students and to the class channel. Returns `403` for a class the teacher is not assigned to and `404` for an unknown class.
+* **`GET /api/teacher/broadcasts/{class_id}`:** active broadcasts for the class and its lecture siblings, newest first.
+* **`DELETE /api/teacher/broadcasts/{broadcast_id}`:** soft delete. **Response:** `{"id": "uuid", "reverted": true}`. `reverted` is `true` when the effective room, delay, or cancellation changed. Pushes `broadcast.deleted`.
+* **`GET /api/student/broadcasts`:** broadcasts from the last 7 days for every class in the student's schedule, newest first. Items include `teams` when a Teams channel resolves.
+* **Effects on other endpoints:** `GET /api/student/schedule` and `GET /api/teacher/classes` return the effective room, times, `delay_minutes`, `is_cancelled`, `scheduled_room`, and `latest_broadcast`. Check-in returns `409` for a cancelled class. `GET /api/rooms/free` treats moved, delayed, and cancelled classes as busy in their new place and time.
+* **`WS /ws/user`:** personal channel for any signed-in user. Auth: `?token=<uuid>`, or if there is no query token, a first text frame `{"type": "auth", "token": "<uuid>"}` within 5 seconds. Closes with `4001` for a missing or unknown token.
+* **`WS /ws/session/{class_id}`:** class channel keyed by the canonical id. Same auth. A teacher must be assigned to the class and a student must match it, otherwise the socket closes with `4003`.
+* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`) and `broadcast.deleted` (payload `{id, class_session_id, reverted}`). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
+* **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
 * **Schedule Display (`ScheduleList`):** Fetches a 7-day rolling window via `GET /api/student/schedule?date=<YYYY-MM-DD>&days=7`, renders today's classes with inline classroom codes (`Room DC508 · ...`) and mapped `class_type` tags (`Curs`→`Lecture`, `Laborator`→`Lab`, `Seminar`→`Seminar`), and reflects backend `Present` (green) and `Left Early` (red) statuses. When a Teams channel resolves for the class, the card shows an MS Teams badge with a **Copy Code** button and an **Open Channel** link (`TeamsChannelBadge`).
 * **Map & Heartbeat (`DashboardPage`, `useAttendanceHeartbeat`, `MapView`):** Polls GPS only while a class window is active (immediate check-in + 60-second cadence), sends `POST /api/student/checkin`, and shares each successful GPS fix along with the active/next class's target coordinates with `MapView`. Missing credentials and HTTP/request errors remain visible as alerts.
 * **Teacher Teams Panel (`TeacherPage`, `TeacherTeamsPanel`):** Below the roster, the teacher picks a scope for the selected class's subject (all classes, this class type, or this group when the class is not a lecture) and saves a join code and/or link via `PUT /api/teacher/teams`. An existing channel for that scope prefills the form; **Remove** calls `DELETE /api/teacher/teams/{channel_id}`. Saving reloads the class list so the student-facing badge updates.
+* **Teacher Broadcast Panel (`TeacherBroadcastPanel`):** Above the Teams panel. The teacher picks **Notice**, **Room change**, **Delayed start**, or **Cancel class**, writes a message, and sends it through `POST /api/teacher/broadcasts`. The schedule-change checkbox is opt-in: unchecked, only the message goes out. Checked, the room picker (`GET /api/rooms/all`), the delay (1 to 240 minutes), or the cancellation applies to the schedule. The list shows the class's active broadcasts with **Delete**. Deleting restores the timetable when no other override remains.
 * **Free Classrooms (`FreeClassroomFinder`):** Shown below the map on the student dashboard and below the teacher's Teams panel. Pills filter by building (only buildings with rooms present), a toggle adds rooms freeing within 15 minutes, and "Nearest to me" takes a one-shot GPS fix (`getCurrentPosition`) for the distance sort. The list refreshes every 60 seconds from `GET /api/rooms/free`.
 * **Commutes Today (`CommuteAlertCard`):** Lists today's cross-building legs from `GET /api/student/commutes`, refreshed every 60 seconds. Each leg shows its route, travel estimate, and leave-by time, plus a "Tight gap" pill when the connection is short. Five minutes before leave-by the card shows "Get ready to leave in N min". From leave-by until the next class starts it shows "Leave now for {subject} in {room}!" with an **Open in Maps** link. A leg disappears once its next class starts.
 * **Browser notifications (`NotificationPermissionBar`, `notificationService`):** While the browser permission is `default`, a bar offers **Enable notifications**. With permission granted, the heads-up and leave-now moments also raise a native notification. Each alert fires at most once per leg per campus day (claims are stored in `sessionStorage` under `unitrack.notifications.sent`). Without permission, or where the Notifications API is unavailable, only the in-app card is shown.
 * **Faculty News (`FacultyNewsFeed`):** A card below Free Classrooms, also shown on the teacher page. Category and language chips filter the list from `GET /api/news`. The card shows an unread badge and a dot on unread items, with **Mark all read** and **Refresh** (`POST /api/news/refresh`). Opening a link marks that item read. The list reloads every 5 minutes.
 * **New-announcement alerts (`useNewsNotifications`):** Every 5 minutes and on window focus, the app fetches the 10 newest announcements and compares them with `localStorage["unitrack.news.last_seen_id"]`. The first visit only sets that baseline. After that, new items show an in-app toast (`ToastBanner`). With permission granted, up to 3 browser notifications are also sent, tagged `news-{id}`.
+* **Teacher broadcasts (`useWebSocket`, `BroadcastFeed`, `ScheduleList`):** The dashboard keeps one socket open to `/ws/user`. A `broadcast.created` event shows a toast and a browser notification, then the schedule and the 7-day announcement list refetch. A `broadcast.deleted` event refetches only. Schedule cards show **Moved to {room}**, **Delayed +N min**, or **Cancelled** badges. Start and end times use the effective (delayed) values, so Waiting and Tracking phases follow the delay. Cancelled classes are left out of the attendance heartbeat, the map, and the "current class" logic. The **Teacher announcements** card lists the broadcasts.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.

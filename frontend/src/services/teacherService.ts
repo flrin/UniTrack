@@ -37,9 +37,13 @@ export async function getTeacherClasses(token?: string): Promise<TeacherClass[]>
     room: item.room,
     class_type: item.class_type,
     is_optional: item.is_optional,
-    start_time: item.start_time,
-    end_time: item.end_time,
+    // Effective times include broadcast delays; the timetable values are the fallback.
+    start_time: item.effective_start_time ?? item.start_time,
+    end_time: item.effective_end_time ?? item.end_time,
     teams: parseTeamsSummary(item.teams),
+    scheduled_room: item.scheduled_room ?? null,
+    delay_minutes: typeof item.delay_minutes === 'number' ? item.delay_minutes : 0,
+    is_cancelled: item.is_cancelled === true,
   }))
 }
 

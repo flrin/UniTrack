@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
 import StudentRoster from '../components/StudentRoster'
+import TeacherBroadcastPanel from '../components/TeacherBroadcastPanel'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
@@ -191,6 +192,13 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           {selected.teams && <TeamsChannelBadge teams={selected.teams} />}
           <StudentRoster students={students} onOverride={handleOverride} />
         </section>
+      )}
+
+      {selected && (
+        <TeacherBroadcastPanel
+          onChanged={() => setFetchTrigger((prev) => prev + 1)}
+          selected={selected}
+        />
       )}
 
       {selected && (

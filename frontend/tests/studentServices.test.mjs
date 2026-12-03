@@ -104,6 +104,9 @@ describe('studentService, auth, and checkInService', () => {
       end_time: '2026-11-10T12:00:00Z',
       status: 'Pending',
       teams: null,
+      scheduled_room: null,
+      delay_minutes: 0,
+      is_cancelled: false,
     })
     assert.equal(items[1].room, null)
     assert.equal(items[1].class_type, null)
