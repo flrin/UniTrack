@@ -102,3 +102,26 @@ class RoomOccupancySlot(Base):
     frequency = Column(String, nullable=False, default="")  # "", "sapt. 1", "sapt. 2"
     subject = Column(String, nullable=True)
     formatia = Column(String, nullable=True)
+
+
+class TravelTimeCache(Base):
+    """Google Distance Matrix result for one ordered pair of campus buildings.
+
+    Only Google results are stored; the heuristic is cheap and is recomputed each time.
+    Building keys are campus coordinates rounded to 4 decimals (about 11 m).
+    """
+
+    __tablename__ = "travel_time_cache"
+
+    id = Column(String, primary_key=True)  # f"{origin_key}->{dest_key}"
+    origin_name = Column(String, nullable=False)
+    dest_name = Column(String, nullable=False)
+    distance_meters = Column(Float, nullable=False)
+    walking_minutes = Column(Integer, nullable=False)
+    bus_minutes = Column(Integer, nullable=False)
+    source = Column(String, nullable=False, default="google_distance_matrix")
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

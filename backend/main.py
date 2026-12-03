@@ -1,3 +1,4 @@
+import os
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -9,12 +10,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from commute import build_commute_legs
 from database import Base, engine, get_db
 from models import AttendanceRecord, Classroom, ClassSession, TeamsChannel, User
 from room_availability import compute_availability, format_minute_of_day, load_busy_slots
 from schemas import (
     CheckInPayload,
     ClassroomItem,
+    CommuteLegItem,
     FreeRoomItem,
     RosterStudentItem,
     StudentConfigPayload,
@@ -1075,3 +1078,46 @@ def trigger_room_sync(
         db.rollback()
         raise HTTPException(status_code=502, detail=f"Could not fetch UBB room pages: {exc}")
     return result
+
+
+# ---------------------------------------------------------------------------
+# Feature 03: commute and leave-now alerts
+# ---------------------------------------------------------------------------
+
+def _default_commute_buffer() -> int:
+    raw = os.getenv("COMMUTE_BUFFER_MINUTES", "5").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 5
+
+
+@app.get("/api/student/commutes", response_model=List[CommuteLegItem])
+def list_student_commutes(
+    target_date: Optional[date] = Query(None, alias="date"),
+    buffer_minutes: Optional[int] = Query(None, ge=0, le=60),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Back-to-back classes in different buildings on one campus day, with leave-by times."""
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if not user.group:
+        return []
+
+    ensure_year_code_loaded(db, user.group)
+    anchor = target_date or datetime.now(get_campus_timezone()).date()
+    window_start, window_end = campus_day_window_utc(anchor, days=1)
+    sessions: List[ClassSession] = (
+        _student_sessions_query(db, user)
+        .filter(ClassSession.start_time >= window_start, ClassSession.start_time < window_end)
+        .order_by(ClassSession.start_time)
+        .all()
+    )
+
+    buffer = buffer_minutes if buffer_minutes is not None else _default_commute_buffer()
+    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip() or None
+    legs = build_commute_legs(db, sessions, buffer, api_key=api_key)
+    db.commit()  # persists any new Distance Matrix cache rows
+    return legs
