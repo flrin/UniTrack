@@ -3,6 +3,7 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from office_hours import clean_agenda, validate_window
 from qa import normalize_body
 
 
@@ -994,3 +995,85 @@ class RetakePinPayload(BaseModel):
 
 class RetakePinsResponse(BaseModel):
     pinned_retake_subjects: List[str]
+
+
+class OfficeHourRulePayload(BaseModel):
+    day_of_week: int = Field(..., ge=0, le=6)  # 0=Monday .. 6=Sunday
+    start_time_local: str = Field(..., min_length=4, max_length=5)  # "HH:MM", campus local
+    end_time_local: str = Field(..., min_length=4, max_length=5)
+    location_type: Literal["in_person", "online"]
+    room: Optional[str] = Field(None, max_length=32)  # a Classroom.room_code for in_person
+    meeting_url: Optional[str] = Field(None, max_length=500)  # the link for online
+    notes: Optional[str] = Field(None, max_length=200)
+
+    @model_validator(mode="after")
+    def _check_block(self):
+        validate_window(self.start_time_local, self.end_time_local)
+        if self.location_type == "in_person" and not (self.room or "").strip():
+            raise ValueError("An in-person block needs a room")
+        if self.location_type == "online" and not (self.meeting_url or "").strip().startswith(("https://", "http://")):
+            raise ValueError("An online block needs a meeting link that starts with https:// or http://")
+        return self
+
+
+class OfficeHourRuleItem(BaseModel):
+    id: str
+    teacher_id: str
+    day_of_week: int
+    start_time_local: str
+    end_time_local: str
+    location_type: str
+    room: Optional[str] = None
+    building_name: Optional[str] = None
+    meeting_url: Optional[str] = None
+    notes: Optional[str] = None
+    is_active: bool
+
+
+class OfficeHourTeacherItem(BaseModel):
+    teacher_id: str
+    teacher_name: str
+    rules: List[OfficeHourRuleItem]
+
+
+class OfficeHourSlotItem(BaseModel):
+    rule_id: str
+    slot_start: datetime
+    slot_end: datetime
+    location_type: str
+    location_detail: str
+    is_booked: bool
+    booked_by_me: bool
+
+
+class OfficeHourBookingPayload(BaseModel):
+    rule_id: str = Field(..., min_length=1, max_length=64)
+    slot_start: datetime
+    agenda_note: str = Field(..., max_length=400)
+
+    @field_validator("agenda_note")
+    @classmethod
+    def _check_agenda(cls, value: str) -> str:
+        return clean_agenda(value)
+
+
+class OfficeHourBookingItem(BaseModel):
+    id: str
+    rule_id: Optional[str] = None
+    teacher_id: str
+    teacher_name: str
+    student_id: str
+    student_name: str
+    slot_start: datetime
+    slot_end: datetime
+    location_type: str
+    location_detail: str
+    agenda_note: str
+    status: str
+    cancelled_by: Optional[str] = None
+    cancellation_reason: Optional[str] = None
+    created_at: datetime
+
+
+class OfficeHourCancelPayload(BaseModel):
+    reason: Optional[str] = Field(None, max_length=280)

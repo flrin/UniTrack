@@ -303,6 +303,48 @@ There is **no author column**. The table has no reference to `users`.
 
 **StudentPinnedRetake (a retake a student chose to follow, unique on `student_id` + `subject`):** `{id, student_id, subject, pinned_at}`. It never changes `User.group`.
 
+**OfficeHourRule (weekly office-hours block, feature 14)**
+
+```json
+{
+  "id": "uuid",
+  "teacher_id": "uuid",
+  "day_of_week": 3, // 0 = Monday .. 6 = Sunday, campus local
+  "start_time_local": "14:00",
+  "end_time_local": "15:00", // at least 15 minutes after the start
+  "slot_minutes": 15,
+  "location_type": "in_person", // "in_person" | "online"
+  "room": "DC508",
+  "building_name": "Univ Dimitrie Cantemir",
+  "meeting_url": null, // the meeting link for online blocks
+  "notes": "Thesis advising and OS/OOP questions",
+  "is_active": true, // a paused block keeps its past bookings
+  "created_at": "2026-12-03T09:00:00Z"
+}
+```
+
+**OfficeHourBooking (one 15-minute consultation, feature 14)**
+
+```json
+{
+  "id": "uuid",
+  "rule_id": "uuid",
+  "teacher_id": "uuid",
+  "student_id": "uuid",
+  "slot_start": "2030-01-03T12:00:00Z", // exact UTC start
+  "slot_end": "2030-01-03T12:15:00Z",
+  "location_type": "in_person",
+  "location_detail": "DC508 (Univ Dimitrie Cantemir)",
+  "agenda_note": "Thesis chapter 2 feedback", // 5 to 400 characters
+  "status": "confirmed", // "confirmed" | "cancelled"
+  "cancelled_by": null, // "student" | "teacher"
+  "cancellation_reason": null,
+  "created_at": "2026-12-03T09:00:00Z"
+}
+```
+
+Two partial unique indexes, `uq_office_hour_teacher_slot` on (`teacher_id`, `slot_start`) and `uq_office_hour_student_slot` on (`student_id`, `slot_start`), both `WHERE status = 'confirmed'`, stop double bookings even when two requests race. A cancelled booking frees its slot.
+
 **ElectiveReview (one per verified student per course, unique on `user_id` + `subject`):** `{id, user_id, subject, verification_badge, reviewer_year_code, workload_rating, project_heaviness, quality_rating, exam_format, would_recommend, comment, created_at, updated_at}`. `user_id` is for ownership and uniqueness only. It never appears in a public response. Ratings are 1 to 5. `exam_format` is one of Written, Oral, Project, Continuous, Mixed.
 
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
@@ -843,6 +885,21 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Heartbeat isolation:** exams never trigger the GPS heartbeat or `POST /api/student/checkin`. Exam rows are never read by the presence rule and never write an `AttendanceRecord`. The frontend keeps exam data out of `useAttendanceHeartbeat`, and the exam code does not import the check-in or geolocation services.
 * **Student UI ("Exams & retakes" card):** filter pills (All, Exams & Colocvii, Pinned Retakes), a "Next exam in N days" pill for exams within 14 days, and a "Manage pinned retakes" drawer with search. Each exam card has a live countdown (for example `3d 04h 12m`), a "Your room" highlight, and an expandable seat-split table.
 * **Teacher UI ("Exams & retakes" card):** create, edit, and delete exams. A seat split builder adds and removes rows, and room choices come from `GET /api/rooms/all`.
+
+### 20. Office Hours Booking (Consultații)
+
+* **Publishing (`POST /api/teacher/office-hours/rules`, teacher, `201`):** body `{day_of_week, start_time_local, end_time_local, location_type, room?, meeting_url?, notes?}`. The block must be at least 15 minutes long. An in-person block needs a known, non-excluded room (`422` otherwise). An online block needs an `https://` or `http://` meeting link. `GET /api/teacher/office-hours/rules` lists the teacher's blocks.
+* **Pausing (`DELETE /api/teacher/office-hours/rules/{id}`, owner only):** sets `is_active = false`. The block leaves the directory and stops offering slots. Consultations already booked in it stay.
+* **Directory and slots:** `GET /api/office-hours/teachers` (any signed-in user) lists teachers with an active block. `GET /api/office-hours/teachers/{teacher_id}/slots?days=14` (1 to 30) returns the upcoming 15-minute slots, each with `is_booked` and `booked_by_me`. A slot never says who booked it. Slots are generated on read and never stored.
+* **Campus time:** the slot grid follows `CAMPUS_TIMEZONE` (default `Europe/Bucharest`). A local time skipped by the spring-forward change gets no slot, and an ambiguous fall-back time takes its first occurrence.
+* **Booking (`POST /api/office-hours/bookings`, student, `201`):** body `{rule_id, slot_start, agenda_note}`. Any student may book with any teacher who has an active block, which supports thesis advising outside a student's classes. `slot_start` must be a real slot of that block and still in the future (`422` otherwise). The agenda is trimmed to 5 to 400 characters. A slot already taken gets `409 Slot already booked`. A student who already has a consultation at that time gets `409 You already have a consultation at this time`.
+* **My consultations (`GET /api/office-hours/my-bookings`):** for teachers and students alike, the upcoming confirmed consultations plus cancellations from the last 14 days.
+* **Cancelling (`POST /api/office-hours/bookings/{id}/cancel`, either participant):** body `{reason?}` (at most 280 characters). It works until the slot starts, and the slot is free again at once. Cancelling twice gets `409`.
+* **Invites (`GET /api/office-hours/bookings/{id}/invite.ics`):** one RFC 5545 event with `METHOD:REQUEST`, UTC `DTSTART` and `DTEND`, `LOCATION`, a `DESCRIPTION` holding the agenda, and `STATUS:CONFIRMED` or `CANCELLED`. Only the two participants can download it. Auth is a Bearer header, or a 5-minute `?dl=` link from `POST /api/office-hours/bookings/{id}/invite-token`. A login UUID in the query is rejected.
+* **Realtime:** every booking and cancellation sends `office_hours.updated` to the user channel (`/ws/user`) of both participants, with `{booking_id, status, cancelled_by, slot_start}`. The student panel shows a browser notification when a teacher cancels, and the teacher panel shows one when a student cancels.
+* **Heartbeat isolation:** office hours never feed the attendance heartbeat, check-in, or `AttendanceRecord`s, the same rule as exams (§19).
+* **Student UI ("Office hours" card):** a teacher directory with search, 15-minute slot chips grouped by day (booked slots are greyed out), an agenda box, and "My upcoming consultations" with **Download Invite (.ics)** and **Cancel**.
+* **Teacher UI ("Office hours" card):** a publishing form (day, times, room or meeting link, notes), the weekly blocks with **Pause block**, and the booked consultations with **Download .ics** and **Cancel with reason**.
 
 ## Student Dashboard Flow
 

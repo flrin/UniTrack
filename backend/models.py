@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from database import Base
 
 
@@ -492,3 +492,61 @@ class StudentPinnedRetake(Base):
     student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     subject = Column(String, nullable=False)
     pinned_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class OfficeHourRule(Base):
+    """A weekly recurring block a teacher opens for office hours. Sliced into 15-minute slots on read."""
+
+    __tablename__ = "office_hour_rules"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    day_of_week = Column(Integer, nullable=False)  # 0=Monday .. 6=Sunday, campus local
+    start_time_local = Column(String, nullable=False)  # "HH:MM" in CAMPUS_TIMEZONE
+    end_time_local = Column(String, nullable=False)  # "HH:MM", at least 15 minutes after the start
+    slot_minutes = Column(Integer, nullable=False, default=15)
+    location_type = Column(String, nullable=False)  # in_person | online
+    room = Column(String, nullable=True)  # a Classroom.room_code (in_person)
+    building_name = Column(String, nullable=True)
+    meeting_url = Column(String, nullable=True)  # the meeting link (online)
+    notes = Column(String, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)  # deactivating keeps past bookings
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class OfficeHourBooking(Base):
+    """One dated 15-minute consultation. Two partial unique indexes keep it free of double bookings."""
+
+    __tablename__ = "office_hour_bookings"
+    __table_args__ = (
+        Index(
+            "uq_office_hour_teacher_slot",
+            "teacher_id",
+            "slot_start",
+            unique=True,
+            sqlite_where=text("status = 'confirmed'"),
+            postgresql_where=text("status = 'confirmed'"),
+        ),
+        Index(
+            "uq_office_hour_student_slot",
+            "student_id",
+            "slot_start",
+            unique=True,
+            sqlite_where=text("status = 'confirmed'"),
+            postgresql_where=text("status = 'confirmed'"),
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    rule_id = Column(String, ForeignKey("office_hour_rules.id", ondelete="SET NULL"), nullable=True)
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    slot_start = Column(DateTime(timezone=True), nullable=False, index=True)  # exact UTC start
+    slot_end = Column(DateTime(timezone=True), nullable=False)
+    location_type = Column(String, nullable=False)  # snapshot at booking time
+    location_detail = Column(String, nullable=False)  # room and building, or the meeting link
+    agenda_note = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="confirmed")  # confirmed | cancelled
+    cancelled_by = Column(String, nullable=True)  # student | teacher
+    cancellation_reason = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

@@ -12,7 +12,7 @@ from typing import Dict, List, Literal, Optional, Set, Tuple
 import httpx
 from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -84,6 +84,27 @@ from polls import (
     voter_hash,
 )
 from qa import voter_digest, wall_sort_key
+from office_hours import (
+    SLOT_MINUTES,
+    build_booking_ics,
+    location_detail,
+    parse_local_time,
+    slot_end,
+    slot_starts_for_day,
+    upcoming_slot_starts,
+    validate_window,
+)
+from models import OfficeHourBooking, OfficeHourRule
+from schemas import (
+    OfficeHourBookingItem,
+    OfficeHourBookingPayload,
+    OfficeHourCancelPayload,
+    OfficeHourRuleItem,
+    OfficeHourRulePayload,
+    OfficeHourSlotItem,
+    OfficeHourTeacherItem,
+)
+from utils import get_campus_timezone
 from exams import (
     OPTIONAL_SCOPE,
     RETAKE_POOL,
@@ -4448,6 +4469,398 @@ def unpin_retake(
             db.delete(row)
     db.commit()
     return RetakePinsResponse(pinned_retake_subjects=_pinned_subjects(db, student))
+
+
+# ---------------------------------------------------------------------------
+# Office hours booking (feature 14)
+# ---------------------------------------------------------------------------
+
+
+def _iso_utc(value: datetime) -> str:
+    return ensure_utc(value).isoformat().replace("+00:00", "Z")
+
+
+def _rule_item(rule: OfficeHourRule) -> OfficeHourRuleItem:
+    return OfficeHourRuleItem(
+        id=rule.id,
+        teacher_id=rule.teacher_id,
+        day_of_week=rule.day_of_week,
+        start_time_local=rule.start_time_local,
+        end_time_local=rule.end_time_local,
+        location_type=rule.location_type,
+        room=rule.room,
+        building_name=rule.building_name,
+        meeting_url=rule.meeting_url,
+        notes=rule.notes,
+        is_active=bool(rule.is_active),
+    )
+
+
+def _office_hour_participants(db: Session, booking: OfficeHourBooking) -> Tuple[Optional[User], Optional[User]]:
+    return db.get(User, booking.teacher_id), db.get(User, booking.student_id)
+
+
+def _booking_item(db: Session, booking: OfficeHourBooking) -> OfficeHourBookingItem:
+    teacher, student = _office_hour_participants(db, booking)
+    return OfficeHourBookingItem(
+        id=booking.id,
+        rule_id=booking.rule_id,
+        teacher_id=booking.teacher_id,
+        teacher_name=teacher.name if teacher else "",
+        student_id=booking.student_id,
+        student_name=student.name if student else "",
+        slot_start=ensure_utc(booking.slot_start),
+        slot_end=ensure_utc(booking.slot_end),
+        location_type=booking.location_type,
+        location_detail=booking.location_detail,
+        agenda_note=booking.agenda_note,
+        status=booking.status,
+        cancelled_by=booking.cancelled_by,
+        cancellation_reason=booking.cancellation_reason,
+        created_at=ensure_utc(booking.created_at),
+    )
+
+
+def _confirmed_booking_at(
+    db: Session,
+    slot_start: datetime,
+    *,
+    teacher_id: Optional[str] = None,
+    student_id: Optional[str] = None,
+) -> Optional[OfficeHourBooking]:
+    query = db.query(OfficeHourBooking).filter(
+        OfficeHourBooking.status == "confirmed",
+        OfficeHourBooking.slot_start == slot_start,
+    )
+    if teacher_id is not None:
+        query = query.filter(OfficeHourBooking.teacher_id == teacher_id)
+    if student_id is not None:
+        query = query.filter(OfficeHourBooking.student_id == student_id)
+    return query.first()
+
+
+def _participant_booking(db: Session, booking_id: str, user_id: str) -> OfficeHourBooking:
+    booking = db.get(OfficeHourBooking, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Consultation not found")
+    if user_id not in (booking.teacher_id, booking.student_id):
+        raise HTTPException(status_code=403, detail="Only the teacher or student in this consultation can do that")
+    return booking
+
+
+def _owned_office_hour_rule(db: Session, teacher: User, rule_id: str) -> OfficeHourRule:
+    rule = db.get(OfficeHourRule, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail=f"Office-hours block '{rule_id}' not found")
+    if rule.teacher_id != teacher.id:
+        raise HTTPException(status_code=403, detail="Only the teacher who published this block can change it")
+    return rule
+
+
+def _notify_office_hour(booking: OfficeHourBooking) -> None:
+    ws_manager.publish_threadsafe(
+        make_envelope(
+            "office_hours.updated",
+            None,
+            {
+                "booking_id": booking.id,
+                "status": booking.status,
+                "cancelled_by": booking.cancelled_by,
+                "slot_start": _iso_utc(booking.slot_start),
+            },
+        ),
+        user_ids=[booking.teacher_id, booking.student_id],
+    )
+
+
+@app.post("/api/teacher/office-hours/rules", response_model=OfficeHourRuleItem, status_code=201)
+def create_office_hour_rule(
+    payload: OfficeHourRulePayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """A weekly block. In-person blocks need a known room; online blocks need a meeting link."""
+    start, end = validate_window(payload.start_time_local, payload.end_time_local)
+    room_code: Optional[str] = None
+    building: Optional[str] = None
+    meeting_url: Optional[str] = None
+    if payload.location_type == "in_person":
+        classroom = _physical_room(db, (payload.room or "").strip())
+        room_code = classroom.room_code
+        building = classroom.building_name
+    else:
+        meeting_url = (payload.meeting_url or "").strip()
+    rule = OfficeHourRule(
+        id=str(uuid.uuid4()),
+        teacher_id=teacher.id,
+        day_of_week=payload.day_of_week,
+        start_time_local=f"{start:%H:%M}",
+        end_time_local=f"{end:%H:%M}",
+        slot_minutes=SLOT_MINUTES,
+        location_type=payload.location_type,
+        room=room_code,
+        building_name=building,
+        meeting_url=meeting_url,
+        notes=(payload.notes or "").strip() or None,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return _rule_item(rule)
+
+
+@app.get("/api/teacher/office-hours/rules", response_model=List[OfficeHourRuleItem])
+def list_teacher_office_hour_rules(
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    rules = (
+        db.query(OfficeHourRule)
+        .filter(OfficeHourRule.teacher_id == teacher.id)
+        .order_by(OfficeHourRule.day_of_week, OfficeHourRule.start_time_local)
+        .all()
+    )
+    return [_rule_item(rule) for rule in rules]
+
+
+@app.delete("/api/teacher/office-hours/rules/{rule_id}")
+def pause_office_hour_rule(
+    rule_id: str,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Pauses a block: it leaves the directory and stops offering slots. Booked consultations stay."""
+    rule = _owned_office_hour_rule(db, teacher, rule_id)
+    rule.is_active = False
+    db.commit()
+    return {"message": "Office-hours block paused"}
+
+
+@app.get("/api/office-hours/teachers", response_model=List[OfficeHourTeacherItem])
+def list_office_hour_teachers(
+    _user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Every teacher with an active block, for any signed-in user."""
+    rules = (
+        db.query(OfficeHourRule)
+        .filter(OfficeHourRule.is_active.is_(True))
+        .order_by(OfficeHourRule.day_of_week, OfficeHourRule.start_time_local)
+        .all()
+    )
+    by_teacher: Dict[str, List[OfficeHourRule]] = {}
+    for rule in rules:
+        by_teacher.setdefault(rule.teacher_id, []).append(rule)
+    if not by_teacher:
+        return []
+    teachers = {
+        item.id: item
+        for item in db.query(User).filter(User.id.in_(list(by_teacher)), User.role == "teacher").all()
+    }
+    items = [
+        OfficeHourTeacherItem(
+            teacher_id=teacher_id,
+            teacher_name=teachers[teacher_id].name,
+            rules=[_rule_item(rule) for rule in by_teacher[teacher_id]],
+        )
+        for teacher_id in by_teacher
+        if teacher_id in teachers
+    ]
+    return sorted(items, key=lambda item: item.teacher_name)
+
+
+@app.get("/api/office-hours/teachers/{teacher_id}/slots", response_model=List[OfficeHourSlotItem])
+def list_office_hour_slots(
+    teacher_id: str,
+    days: int = Query(14, ge=1, le=30),
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Upcoming 15-minute slots. Only whether a slot is taken is shown, never who booked it."""
+    teacher = db.get(User, teacher_id)
+    if teacher is None or teacher.role != "teacher":
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    now = datetime.now(timezone.utc)
+    tz = get_campus_timezone()
+    from_day = now.astimezone(tz).date()
+    rules = (
+        db.query(OfficeHourRule)
+        .filter(OfficeHourRule.teacher_id == teacher_id, OfficeHourRule.is_active.is_(True))
+        .all()
+    )
+    confirmed = (
+        db.query(OfficeHourBooking)
+        .filter(
+            OfficeHourBooking.teacher_id == teacher_id,
+            OfficeHourBooking.status == "confirmed",
+            OfficeHourBooking.slot_start > now,
+        )
+        .all()
+    )
+    booked = {ensure_utc(booking.slot_start): booking for booking in confirmed}
+    slots: Dict[datetime, OfficeHourSlotItem] = {}
+    for rule in rules:
+        start = parse_local_time(rule.start_time_local)
+        end = parse_local_time(rule.end_time_local)
+        for slot in upcoming_slot_starts(start, end, rule.day_of_week, from_day, days, tz, now):
+            if slot in slots:
+                continue
+            hit = booked.get(slot)
+            slots[slot] = OfficeHourSlotItem(
+                rule_id=rule.id,
+                slot_start=slot,
+                slot_end=slot_end(slot),
+                location_type=rule.location_type,
+                location_detail=location_detail(rule.location_type, rule.room, rule.building_name, rule.meeting_url),
+                is_booked=hit is not None,
+                booked_by_me=hit is not None and hit.student_id == user_id,
+            )
+    return [slots[key] for key in sorted(slots)]
+
+
+@app.post("/api/office-hours/bookings", response_model=OfficeHourBookingItem, status_code=201)
+def create_office_hour_booking(
+    payload: OfficeHourBookingPayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Any student can book an open slot with any teacher who has an active block."""
+    rule = db.get(OfficeHourRule, payload.rule_id)
+    if rule is None or not rule.is_active:
+        raise HTTPException(status_code=404, detail="Office-hours block not found")
+    now = datetime.now(timezone.utc)
+    tz = get_campus_timezone()
+    slot_start = ensure_utc(payload.slot_start)
+    start = parse_local_time(rule.start_time_local)
+    end = parse_local_time(rule.end_time_local)
+    local_day = slot_start.astimezone(tz).date()
+    valid_starts = slot_starts_for_day(start, end, local_day, tz) if local_day.weekday() == rule.day_of_week else []
+    if slot_start not in valid_starts:
+        raise HTTPException(status_code=422, detail="That start time is not a 15-minute slot in this block")
+    if slot_start <= now:
+        raise HTTPException(status_code=422, detail="That slot has already started or passed")
+    if _confirmed_booking_at(db, slot_start, teacher_id=rule.teacher_id) is not None:
+        raise HTTPException(status_code=409, detail="Slot already booked")
+    if _confirmed_booking_at(db, slot_start, student_id=student.id) is not None:
+        raise HTTPException(status_code=409, detail="You already have a consultation at this time")
+    booking = OfficeHourBooking(
+        id=str(uuid.uuid4()),
+        rule_id=rule.id,
+        teacher_id=rule.teacher_id,
+        student_id=student.id,
+        slot_start=slot_start,
+        slot_end=slot_end(slot_start),
+        location_type=rule.location_type,
+        location_detail=location_detail(rule.location_type, rule.room, rule.building_name, rule.meeting_url),
+        agenda_note=payload.agenda_note,
+        status="confirmed",
+        created_at=now,
+    )
+    db.add(booking)
+    try:
+        db.commit()
+    except IntegrityError:
+        # The partial unique indexes are the real guarantee. This only turns a race into a clear message.
+        db.rollback()
+        if _confirmed_booking_at(db, slot_start, teacher_id=rule.teacher_id) is not None:
+            raise HTTPException(status_code=409, detail="Slot already booked")
+        raise HTTPException(status_code=409, detail="You already have a consultation at this time")
+    db.refresh(booking)
+    _notify_office_hour(booking)
+    return _booking_item(db, booking)
+
+
+@app.get("/api/office-hours/my-bookings", response_model=List[OfficeHourBookingItem])
+def list_my_office_hour_bookings(
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Upcoming confirmed consultations, plus cancellations from the last 14 days, for teachers and students."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=14)
+    rows = (
+        db.query(OfficeHourBooking)
+        .filter(or_(OfficeHourBooking.teacher_id == user_id, OfficeHourBooking.student_id == user_id))
+        .order_by(OfficeHourBooking.slot_start)
+        .all()
+    )
+    visible = [
+        booking
+        for booking in rows
+        if (booking.status == "confirmed" and ensure_utc(booking.slot_end) >= now)
+        or (booking.status == "cancelled" and ensure_utc(booking.slot_start) >= cutoff)
+    ]
+    return [_booking_item(db, booking) for booking in visible]
+
+
+@app.post("/api/office-hours/bookings/{booking_id}/cancel", response_model=OfficeHourBookingItem)
+def cancel_office_hour_booking(
+    booking_id: str,
+    payload: OfficeHourCancelPayload,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Either participant can cancel before the slot starts. The other party is notified over the user channel."""
+    booking = _participant_booking(db, booking_id, user_id)
+    if booking.status != "confirmed":
+        raise HTTPException(status_code=409, detail="This consultation is already cancelled")
+    if ensure_utc(booking.slot_start) <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="This consultation has already started")
+    booking.status = "cancelled"
+    booking.cancelled_by = "teacher" if user_id == booking.teacher_id else "student"
+    booking.cancellation_reason = (payload.reason or "").strip() or None
+    db.commit()
+    db.refresh(booking)
+    _notify_office_hour(booking)
+    return _booking_item(db, booking)
+
+
+@app.post("/api/office-hours/bookings/{booking_id}/invite-token", response_model=DownloadTokenResponse)
+def create_office_hour_invite_token(
+    booking_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """A 5-minute link to the .ics invite, for calendar apps that cannot send a Bearer header."""
+    booking = _participant_booking(db, booking_id, user_id)
+    token = make_download_token(booking.id, user_id)
+    return DownloadTokenResponse(url=f"/api/office-hours/bookings/{booking.id}/invite.ics?dl={token}")
+
+
+@app.get("/api/office-hours/bookings/{booking_id}/invite.ics")
+def download_office_hour_invite(
+    booking_id: str,
+    dl: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """A single-event calendar invite. Auth is a Bearer header or a `?dl=` grant. Only the two participants get it."""
+    if dl is not None:
+        grant_user_id = verify_download_token(dl, booking_id)
+        if grant_user_id is None:
+            raise HTTPException(status_code=401, detail="Invite link is invalid or has expired")
+        user_id = grant_user_id
+    else:
+        user_id = get_current_user_id(authorization)
+    booking = _participant_booking(db, booking_id, user_id)
+    teacher, student = _office_hour_participants(db, booking)
+    ics = build_booking_ics(
+        booking_id=booking.id,
+        slot_start=ensure_utc(booking.slot_start),
+        teacher_name=teacher.name if teacher else "",
+        student_name=student.name if student else "",
+        location=booking.location_detail,
+        agenda=booking.agenda_note,
+        cancelled=booking.status == "cancelled",
+        now=datetime.now(timezone.utc),
+    )
+    return Response(
+        content=ics,
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="consultatii-{booking.id}.ics"'},
+    )
 
 
 @app.websocket("/ws/user")
