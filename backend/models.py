@@ -226,3 +226,30 @@ class SessionBroadcast(Base):
     is_cancelled = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     is_deleted = Column(Boolean, nullable=False, default=False)
+
+
+class BonusPointEntry(Base):
+    """Append-only ledger of in-class activity points awarded by a teacher.
+
+    Mistakes are corrected by voiding (``is_voided``), never by deleting, so the audit trail stays intact.
+    ``class_session_id`` is the canonical session id (see session_groups.canonical_session_id).
+    """
+
+    __tablename__ = "bonus_point_entries"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    class_session_id = Column(
+        String,
+        ForeignKey("class_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    subject = Column(String, nullable=False, index=True)
+    class_type = Column(String, nullable=False)  # Curs | Seminar | Laborator | Other
+    points = Column(Float, nullable=False)
+    reason = Column(String, nullable=True)  # required when points < 0
+    source_type = Column(String, nullable=False, default="manual")
+    is_voided = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

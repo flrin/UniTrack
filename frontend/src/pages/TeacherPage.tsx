@@ -4,6 +4,7 @@ import StudentRoster from '../components/StudentRoster'
 import TeacherBroadcastPanel from '../components/TeacherBroadcastPanel'
 import ClassDetailDrawer from '../components/ClassDetailDrawer'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
+import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
@@ -33,6 +34,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken() ?? '')
   const [fetchTrigger, setFetchTrigger] = useState<number>(0)
   const [materialsOpen, setMaterialsOpen] = useState<boolean>(false)
+  const [activityKey, setActivityKey] = useState<number>(0)
 
   useEffect(() => {
     let active = true
@@ -84,6 +86,12 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
   const handleLogout = () => {
     clearAuthToken()
     onLogout()
+  }
+
+  // A points change reloads the roster and the subject totals.
+  const handleActivityChanged = () => {
+    void students.refresh()
+    setActivityKey((prev) => prev + 1)
   }
 
   const handleConnectTeacher = (tokenToUse: string) => {
@@ -197,7 +205,12 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           <button className="materials-button" onClick={() => setMaterialsOpen(true)} type="button">
             Materials
           </button>
-          <StudentRoster students={students} onOverride={handleOverride} />
+          <StudentRoster
+            classId={selected.id}
+            onChanged={handleActivityChanged}
+            onOverride={handleOverride}
+            students={students}
+          />
         </section>
       )}
 
@@ -214,6 +227,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           selected={selected}
         />
       )}
+      <TeacherActivitySummary refreshKey={activityKey} subjects={uniqueSubjects(classes)} />
       <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />
       <FreeClassroomFinder />
       <FacultyNewsFeed />

@@ -9,4 +9,8 @@ export interface RosterStudent {
   student_id?: string
   user_id?: string
   last_seen_seconds_ago?: number | null
+  /** Points awarded in this class session (feature 07). */
+  session_bonus_points?: number
+  /** Semester bonus points for this subject (feature 07). */
+  subject_activity_total?: number
 }
