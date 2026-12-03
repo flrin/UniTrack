@@ -390,3 +390,32 @@ class QuizResponse(Base):
     points_earned = Column(Float, nullable=False, default=0.0)
     max_points = Column(Float, nullable=False, default=0.0)
     submitted_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class QAQuestion(Base):
+    """An anonymous question on a class's live Q&A wall (feature 11). There is no author column: the server never
+    stores who asked. Upvotes link to a student only through QAUpvoteDigest, which is never returned."""
+
+    __tablename__ = "qa_questions"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    class_session_id = Column(String, ForeignKey("class_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = Column(String, nullable=False, index=True)  # denormalized for the subject archive
+    body = Column(String, nullable=False)
+    upvote_count = Column(Integer, nullable=False, default=1)  # the author's own question starts at 1
+    is_answered = Column(Boolean, nullable=False, default=False)
+    teacher_reply = Column(String, nullable=True)
+    is_pinned = Column(Boolean, nullable=False, default=False)
+    is_hidden = Column(Boolean, nullable=False, default=False)  # teacher moderation, a soft delete
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class QAUpvoteDigest(Base):
+    """One row per (question, student) upvote. `voter_digest` is the keyed hash from `qa.voter_digest`."""
+
+    __tablename__ = "qa_upvote_digests"
+    __table_args__ = (UniqueConstraint("question_id", "voter_digest", name="uq_qa_upvote_digest"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    question_id = Column(String, ForeignKey("qa_questions.id", ondelete="CASCADE"), nullable=False, index=True)
+    voter_digest = Column(String, nullable=False)

@@ -13,6 +13,7 @@ import ScheduleList from '../components/ScheduleList'
 import StudentActivityScores from '../components/StudentActivityScores'
 import StudentLabProgress from '../components/StudentLabProgress'
 import StudentLabQueuePanel from '../components/StudentLabQueuePanel'
+import QAWallPanel from '../components/QAWallPanel'
 import StudentPollPanel from '../components/StudentPollPanel'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
@@ -305,6 +306,17 @@ export default function DashboardPage({
         <section className="dashboard-card">
           <h2>Live poll or quiz</h2>
           <StudentPollPanel classId={activePollClass.class_id} refreshKey={pollKey} />
+        </section>
+      )}
+      {activePollClass && (
+        <section className="dashboard-card">
+          <h2>Anonymous Q&amp;A</h2>
+          <QAWallPanel
+            classId={activePollClass.class_id}
+            isStudentPresent={activePollClass.status === 'Present'}
+            role="student"
+            subject={activePollClass.subject}
+          />
         </section>
       )}
       <section className="dashboard-card">

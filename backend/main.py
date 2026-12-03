@@ -52,6 +52,10 @@ from schemas import (
     QueueGradePayload,
     QueueJoinPayload,
     QueueTicketItem,
+    QAArchiveDay,
+    QACreatePayload,
+    QAModerationPayload,
+    QAQuestionItem,
     QuizEntryItem,
     VisitingCheckinResult,
     VisitingLabItem,
@@ -65,6 +69,7 @@ from polls import (
     score_quiz,
     voter_hash,
 )
+from qa import voter_digest, wall_sort_key
 from models import (
     AttendanceRecord,
     BonusPointEntry,
@@ -77,6 +82,8 @@ from models import (
     LabQueueTicket,
     LivePoll,
     LivePollOption,
+    QAQuestion,
+    QAUpvoteDigest,
     QuizResponse,
     SessionBroadcast,
     StoredFile,
@@ -3689,6 +3696,218 @@ def _student_quiz_entries(db: Session, student: User) -> Dict[str, List[QuizEntr
 
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.
 # Close codes: 4001 unauthorized, 4003 not allowed to subscribe to this class.
+
+# ---------------------------------------------------------------------------
+# Anonymous Q&A wall (feature 11). Questions carry no author; upvotes are linked only by a keyed digest.
+# ---------------------------------------------------------------------------
+
+
+def _qa_or_404(db: Session, question_id: str) -> QAQuestion:
+    question: Optional[QAQuestion] = db.get(QAQuestion, question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail=f"Question '{question_id}' not found")
+    return question
+
+
+def _qa_public(question: QAQuestion, has_upvoted: bool = False) -> QAQuestionItem:
+    return QAQuestionItem(
+        id=question.id,
+        class_session_id=question.class_session_id,
+        subject=question.subject,
+        body=question.body,
+        upvote_count=question.upvote_count,
+        is_answered=bool(question.is_answered),
+        teacher_reply=question.teacher_reply,
+        is_pinned=bool(question.is_pinned),
+        is_hidden=bool(question.is_hidden),
+        created_at=ensure_utc(question.created_at),
+        has_upvoted=has_upvoted,
+    )
+
+
+def _qa_items(db: Session, viewer: User, questions: List[QAQuestion]) -> List[QAQuestionItem]:
+    """`has_upvoted` for a student comes from one bulk lookup of their digests. Teachers never vote."""
+    voted: Set[str] = set()
+    if viewer.role == "student" and questions:
+        digest_to_question = {voter_digest(q.id, viewer.id): q.id for q in questions}
+        rows = (
+            db.query(QAUpvoteDigest.question_id, QAUpvoteDigest.voter_digest)
+            .filter(QAUpvoteDigest.voter_digest.in_(list(digest_to_question)))
+            .all()
+        )
+        voted = {question_id for question_id, digest in rows if digest_to_question.get(digest) == question_id}
+    return [_qa_public(q, has_upvoted=q.id in voted) for q in questions]
+
+
+def _qa_event_payload(question: QAQuestion) -> Dict[str, object]:
+    """Realtime payloads carry the anonymous fields only. Each viewer's own `has_upvoted` stays out of them."""
+    return _qa_public(question).model_dump(mode="json", exclude={"has_upvoted"})
+
+
+def _qa_sorted(questions: List[QAQuestion]) -> List[QAQuestion]:
+    return sorted(
+        questions,
+        key=lambda q: wall_sort_key(bool(q.is_pinned), bool(q.is_answered), q.upvote_count, ensure_utc(q.created_at)),
+    )
+
+
+@app.get("/api/sessions/{class_id}/qa", response_model=List[QAQuestionItem])
+def list_session_qa(
+    class_id: str,
+    include_hidden: bool = Query(False),
+    viewer_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """The class's live wall, sorted for reading. Only teachers can opt in to hidden questions."""
+    viewer: Optional[User] = db.get(User, viewer_id)
+    if viewer is None:
+        raise HTTPException(status_code=404, detail=f"User '{viewer_id}' not found")
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    if not _can_view_queue(db, viewer, session):
+        raise HTTPException(status_code=403, detail="You cannot view the Q&A of this class")
+
+    query = db.query(QAQuestion).filter(QAQuestion.class_session_id == canonical_session_id(db, session))
+    if not (include_hidden and viewer.role == "teacher"):
+        query = query.filter(QAQuestion.is_hidden.is_(False))
+    return _qa_items(db, viewer, _qa_sorted(query.all()))
+
+
+@app.post("/api/sessions/{class_id}/qa", response_model=QAQuestionItem, status_code=201)
+def ask_question(
+    class_id: str,
+    payload: QACreatePayload,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Posts an anonymous question. Only a student checked in as Present may post (`403` otherwise).
+
+    The presence rule is the lesson window: a heartbeat within 120 seconds means the lesson is running, so
+    posting closes when the class ends. Visiting-lab check-ins do not count.
+    """
+    session: Optional[ClassSession] = db.get(ClassSession, class_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+    verify_student_present_in_session(db, student, class_id, allow_makeup_visit=False)
+
+    canonical = canonical_session_id(db, session)
+    question = QAQuestion(
+        id=str(uuid.uuid4()),
+        class_session_id=canonical,
+        subject=session.subject,
+        body=payload.body,
+        upvote_count=1,
+        is_answered=False,
+        teacher_reply=None,
+        is_pinned=False,
+        is_hidden=False,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(question)
+    # The author's own upvote is recorded, so the author cannot upvote their question a second time.
+    db.add(
+        QAUpvoteDigest(
+            id=str(uuid.uuid4()),
+            question_id=question.id,
+            voter_digest=voter_digest(question.id, student.id),
+        )
+    )
+    db.commit()
+    db.refresh(question)
+    _publish_class_event("qa.created", canonical, _qa_event_payload(question))
+    return _qa_public(question, has_upvoted=True)
+
+
+@app.post("/api/qa/{question_id}/upvote", response_model=QAQuestionItem)
+def toggle_question_upvote(
+    question_id: str,
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Toggles the student's upvote on a question. Needs the same presence as posting."""
+    question = _qa_or_404(db, question_id)
+    if question.is_hidden:
+        raise HTTPException(status_code=404, detail=f"Question '{question_id}' not found")
+    verify_student_present_in_session(db, student, question.class_session_id, allow_makeup_visit=False)
+
+    digest = voter_digest(question.id, student.id)
+    existing = (
+        db.query(QAUpvoteDigest)
+        .filter(QAUpvoteDigest.question_id == question.id, QAUpvoteDigest.voter_digest == digest)
+        .first()
+    )
+    try:
+        if existing is not None:
+            db.delete(existing)
+            question.upvote_count = QAQuestion.upvote_count - 1
+            has_upvoted = False
+        else:
+            db.add(QAUpvoteDigest(id=str(uuid.uuid4()), question_id=question.id, voter_digest=digest))
+            question.upvote_count = QAQuestion.upvote_count + 1
+            has_upvoted = True
+        db.commit()
+    except IntegrityError:
+        # A concurrent duplicate from the same student: the first insert already counted it, so nothing changes.
+        db.rollback()
+        has_upvoted = True
+    db.refresh(question)
+    _publish_class_event(
+        "qa.upvoted",
+        question.class_session_id,
+        {"question_id": question.id, "upvote_count": question.upvote_count},
+    )
+    return _qa_public(question, has_upvoted=has_upvoted)
+
+
+@app.patch("/api/teacher/qa/{question_id}", response_model=QAQuestionItem)
+def moderate_question(
+    question_id: str,
+    payload: QAModerationPayload,
+    teacher: User = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """A teacher answers, pins, replies to, or hides a question. Nothing here links a question to a student."""
+    question = _qa_or_404(db, question_id)
+    session: Optional[ClassSession] = db.get(ClassSession, question.class_session_id)
+    if session is None or not _is_teacher_assigned_to_class(teacher, session):
+        raise HTTPException(status_code=403, detail="You do not teach this class")
+
+    changes = payload.model_dump(exclude_unset=True)
+    for flag in ("is_answered", "is_pinned", "is_hidden"):
+        if changes.get(flag) is not None:
+            setattr(question, flag, changes[flag])
+    if "teacher_reply" in changes:
+        question.teacher_reply = changes["teacher_reply"]
+    db.commit()
+    db.refresh(question)
+    _publish_class_event("qa.updated", question.class_session_id, _qa_event_payload(question))
+    return _qa_public(question)
+
+
+@app.get("/api/subjects/{subject}/qa-archive", response_model=List[QAArchiveDay])
+def subject_qa_archive(
+    subject: str,
+    viewer_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Read-only archive of a subject's visible questions, grouped by the day they were asked, newest day first."""
+    viewer: Optional[User] = db.get(User, viewer_id)
+    if viewer is None:
+        raise HTTPException(status_code=404, detail=f"User '{viewer_id}' not found")
+    questions = (
+        db.query(QAQuestion)
+        .filter(QAQuestion.subject == subject, QAQuestion.is_hidden.is_(False))
+        .all()
+    )
+    by_day: Dict[str, List[QAQuestion]] = defaultdict(list)
+    for question in questions:
+        by_day[ensure_utc(question.created_at).date().isoformat()].append(question)
+    return [
+        QAArchiveDay(session_date=day, questions=_qa_items(db, viewer, _qa_sorted(by_day[day])))
+        for day in sorted(by_day, reverse=True)
+    ]
+
 
 @app.websocket("/ws/user")
 async def ws_user(

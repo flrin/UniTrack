@@ -64,7 +64,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `NEWS_REFRESH_MINUTES` | Background refresh interval for faculty announcements from cs.ubbcluj.ro. The job runs once at startup and then on this interval; `0` disables it (`POST /api/news/refresh` still works; tests set `0`) | `120` |
 | `UPLOAD_DIR` | Folder for uploaded class materials. It is created on first use and is git-ignored (`backend/uploads/`). | `backend/uploads` |
 | `MAX_UPLOAD_MB` | Largest accepted upload in megabytes. Bigger files get `413`. | `15` |
-| `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links. Set it in any shared deployment. Without it a random key is used, and links stop working after a restart. | none |
+| `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links and the keyed digests for poll voters and Q&A upvotes. Set it in any shared deployment. Changing it makes the server forget who has voted on open polls and questions. Without it a random key is used, and links stop working after a restart. | none |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -245,6 +245,27 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 **LivePollOption:** `{id, poll_id, order_index, text, is_correct}`. `is_correct` is never sent to students while the poll is open.
 
 **QuizResponse (one row per voter per poll, unique on `poll_id` + `voter_hash`):** `{id, poll_id, class_session_id, user_id, voter_hash, selected_option_ids, is_correct, points_earned, max_points, submitted_at}`. `user_id` is `NULL` for anonymous polls. `is_correct` is `NULL` for polls. `voter_hash` is an HMAC (with the signing key) of the poll and student, so one student answers once even when anonymous.
+
+**QAQuestion (anonymous Q&A wall question, feature 11)**
+
+```json
+{
+  "id": "uuid",
+  "class_session_id": "canonical class id",
+  "subject": "Baze de date",
+  "body": "What is a B-tree?",
+  "upvote_count": 1, // the author's own upvote counts from the start
+  "is_answered": false,
+  "teacher_reply": null,
+  "is_pinned": false,
+  "is_hidden": false, // teacher moderation, a soft delete
+  "created_at": "2026-12-03T09:00:00Z"
+}
+```
+
+There is **no author column**. The table has no reference to `users`.
+
+**QAUpvoteDigest (one row per upvote, unique on `question_id` + `voter_digest`):** `{id, question_id, voter_digest}`. `voter_digest` is the HMAC-SHA256 of `qa:{question_id}:{user_id}` with the signing key. Teachers and students never receive it.
 
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
 
@@ -691,7 +712,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Effects on other endpoints:** `GET /api/student/schedule` and `GET /api/teacher/classes` return the effective room, times, `delay_minutes`, `is_cancelled`, `scheduled_room`, and `latest_broadcast`. Check-in returns `409` for a cancelled class. `GET /api/rooms/free` treats moved, delayed, and cancelled classes as busy in their new place and time.
 * **`WS /ws/user`:** personal channel for any signed-in user. Auth: `?token=<uuid>`, or if there is no query token, a first text frame `{"type": "auth", "token": "<uuid>"}` within 5 seconds. Closes with `4001` for a missing or unknown token.
 * **`WS /ws/session/{class_id}`:** class channel keyed by the canonical id. Same auth. A teacher must be assigned to the class and a student must match it, otherwise the socket closes with `4003`.
-* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), `bonus.awarded` (see §13), `queue.updated` / `queue.called` (see §15), and `poll.opened` / `poll.tally` / `poll.closed` (see §16). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
+* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), `bonus.awarded` (see §13), `queue.updated` / `queue.called` (see §15), and `poll.opened` / `poll.tally` / `poll.closed` (see §16), and `qa.created` / `qa.upvoted` / `qa.updated` (see §17). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
 * **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
 
 ### 12. Class Materials, Resource Library & File Downloads
@@ -753,6 +774,17 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`GET /api/teacher/polls/{id}/results`:** the poll plus one row per named response `{student_id, student_name, group, selected_option_ids, points_earned, is_correct, submitted_at}`. Anonymous polls have no rows. Closed quizzes feed the student's activity totals (`quiz_total` in §13). Open quizzes do not count.
 * **Realtime:** `poll.opened` goes to the class session channel and to every checked-in student's user channel, with `{poll_id, class_session_id, subject, mode, question, expires_at, duration_seconds}`. `poll.tally` goes to the class channel after each answer, with `{poll_id, total_responses}`, plus `options` for polls only (quiz counts stay private). `poll.closed` goes to the class channel with `{poll_id, mode}`.
 
+### 17. Anonymous Q&A Wall
+
+* **Who may post and upvote:** a student checked in as `Present` (the presence rule from §15; visiting-lab check-ins do not count). The same rule gates both, so posting stops when the lesson ends and the heartbeat stops. Reading the wall needs to be assigned to the class (teacher) or to be in it or have an attendance record there (student).
+* **`GET /api/sessions/{class_id}/qa`** (`?include_hidden=true` for teachers only): the wall, sorted pinned first, then unanswered, then most upvoted, then newest. Hidden questions are left out unless a teacher asks. `has_upvoted` is for the viewer only and never shows who else voted.
+* **`POST /api/sessions/{class_id}/qa`** (student, `201`): body `{body}`, 3 to 500 characters after trimming. The question is stored on the canonical class id with its subject and no author. The author's own upvote is recorded, so the author cannot upvote the question again. `403` when not Present.
+* **`POST /api/qa/{question_id}/upvote`** (student): toggles the upvote. The first press adds it and the next removes it, so each student counts once. `404` for a hidden question, `403` when not Present. The digest and the count change in one transaction. A concurrent duplicate from the same student is treated as already voted.
+* **`PATCH /api/teacher/qa/{question_id}`** (teacher assigned to the class): any of `is_answered`, `teacher_reply` (`null` clears it, max 500), `is_pinned`, `is_hidden`. Only the keys sent change. There are no bonus-point controls and no link to any student. `403` for other teachers.
+* **`GET /api/subjects/{subject}/qa-archive`** (any signed-in user, read-only): the visible questions of one subject, grouped by the day they were asked, newest day first: `[{session_date, questions}]`.
+* **Anonymity and its limit:** no response or realtime payload contains an author. The server holds the signing key and the database, so it can link a digest to a student, as it can for any login. "Anonymous" here means "never shown".
+* **Realtime:** `qa.created`, `qa.upvoted` (`{question_id, upvote_count}`), and `qa.updated` go to the class session channel. Payloads carry the anonymous fields only, never `has_upvoted`. Clients reload the wall on each event.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -779,6 +811,8 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Roster visitor badge:** `Visitor` marks a student who checked in through a visiting lab from another group.
 * **Live poll or quiz (`TeacherPollPanel`):** Under the roster of the selected class. The smart default is a poll for a lecture (`Curs`) and a graded quiz for everything else. The teacher can switch the mode, then sets the question, options, correct answers, single or multi choice, timer, and points. The live card shows the countdown, a histogram, **+30s** (timed polls only), and **Close now**. Closed quizzes list each student's score under **Scores**.
 * **Live poll or quiz (`StudentPollPanel`):** A dashboard card for the class running now. It shows the open poll or quiz with a countdown and a **Submit answer** button. A `poll.opened` event shows a toast and a browser notification, "Poll is open" or "Pop quiz is open". Once a quiz closes, the card shows the score with a Correct or Not quite tag, and the histogram when results are visible.
+* **Anonymous Q&A (`QAWallPanel`, student):** A dashboard card for the class running now. The composer always shows "100% Anonymous. Your name is never saved or shown to peers or instructors." It is disabled with a "Check in to class to ask or upvote" note unless the class shows Present. The ▲ pills are upvotes and highlight once you have voted. **Past questions** opens the subject archive, grouped by day.
+* **Anonymous Q&A (`QAWallPanel`, teacher):** Under the poll panel of the selected class. Each question has **Mark answered**, **Pin**, **Write reply**, and **Hide / Remove**. **Show hidden questions** reveals moderated items. No author is shown, and there is no bonus-point control.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.
