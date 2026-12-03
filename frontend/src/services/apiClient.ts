@@ -2,7 +2,39 @@ import type { AttendanceStatus } from '../types/roster'
 
 // TODO: replace with a real JWT once login exists. FastAPI currently treats
 // the raw Bearer token value as the user's UUID.
-export const AUTH_TOKEN_STORAGE_KEY = 'unitrack.auth.token'
+
+export type AuthRole = 'student' | 'teacher'
+
+// Each view keeps its own ID. Opening the teacher view must not replace the
+// student's ID, and the reverse. The student key is unchanged, so saved
+// student sessions keep working.
+const AUTH_TOKEN_STORAGE_KEYS: Record<AuthRole, string> = {
+  student: 'unitrack.auth.token',
+  teacher: 'unitrack.auth.teacher.token',
+}
+export const AUTH_TOKEN_STORAGE_KEY = AUTH_TOKEN_STORAGE_KEYS.student
+
+/** True on the teacher page: /teacher, #teacher, ?view=teacher or ?role=teacher (the same rule App routes by). */
+export function isTeacherViewLocation(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false
+  const { pathname = '', hash = '', search = '' } = window.location
+  const params = new URLSearchParams(search)
+  return (
+    pathname.startsWith('/teacher') ||
+    hash.startsWith('#teacher') ||
+    params.get('view') === 'teacher' ||
+    params.get('role') === 'teacher'
+  )
+}
+
+/** The role of the view on screen. Stored tokens are read and written for this role only. */
+export function currentAuthRole(): AuthRole {
+  return isTeacherViewLocation() ? 'teacher' : 'student'
+}
+
+function activeStorageKey(): string {
+  return AUTH_TOKEN_STORAGE_KEYS[currentAuthRole()]
+}
 
 export class MissingCredentialsError extends Error {
   constructor(
@@ -15,7 +47,7 @@ export class MissingCredentialsError extends Error {
 
 export function getAuthToken(): string | null {
   if (typeof window === 'undefined' || !window.localStorage) return null
-  const raw = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+  const raw = window.localStorage.getItem(activeStorageKey())
   const trimmed = raw?.trim()
   return trimmed ? trimmed : null
 }
@@ -24,15 +56,15 @@ export function saveAuthToken(token: string): void {
   if (typeof window === 'undefined' || !window.localStorage) return
   const trimmed = token.trim()
   if (trimmed) {
-    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, trimmed)
+    window.localStorage.setItem(activeStorageKey(), trimmed)
   } else {
-    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+    window.localStorage.removeItem(activeStorageKey())
   }
 }
 
 export function clearAuthToken(): void {
   if (typeof window === 'undefined' || !window.localStorage) return
-  window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+  window.localStorage.removeItem(activeStorageKey())
 }
 
 export function requireAuthToken(explicitToken?: string): string {

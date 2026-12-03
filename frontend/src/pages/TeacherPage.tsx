@@ -109,11 +109,19 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
     setActivityKey((prev) => prev + 1)
   }
 
-  const handleConnectTeacher = (tokenToUse: string) => {
+  const handleConnectTeacher = async (tokenToUse: string) => {
     const trimmed = tokenToUse.trim()
     if (!trimmed) return
+    // Check the ID before saving it, so a student's ID is never stored as the teacher token.
+    try {
+      await getTeacherClasses(trimmed)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      return
+    }
     saveAuthToken(trimmed)
     setTokenInput(trimmed)
+    setError(null)
     setAuthVersion((prev) => prev + 1)
     setFetchTrigger((prev) => prev + 1)
   }
@@ -156,7 +164,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              handleConnectTeacher(tokenInput)
+              void handleConnectTeacher(tokenInput)
             }}
             style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}
           >
