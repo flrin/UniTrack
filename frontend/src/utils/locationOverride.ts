@@ -35,7 +35,7 @@ export const CAMPUS_BUILDING_PRESETS: readonly BuildingPreset[] = [
   { id: 'centrala-ubb', name: 'Cladirea Centrala UBB', lat: 46.7679, lng: 23.5898 },
   { id: 'fsega', name: 'Cladirea FSEGA', lat: 46.7732, lng: 23.6236 },
   { id: 'mathematica', name: 'Cladirea Mathematica', lat: 46.7766, lng: 23.5938 },
-  { id: 'cantemir', name: 'Univ Dimitrie Cantemir', lat: 46.5743, lng: 23.7841 },
+  { id: 'cantemir', name: 'Univ Dimitrie Cantemir', lat: 46.7729, lng: 23.6213 },
   { id: 'avram-iancu', name: 'Cladirea Avram Iancu', lat: 46.7672, lng: 23.5912 },
   { id: 'ntt-data', name: 'NTT Data', lat: 46.7745, lng: 23.593 },
   { id: 'litere', name: 'Facultatea de Litere', lat: 46.7801, lng: 23.5857 },

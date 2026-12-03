@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint
 from database import Base
 
 
@@ -72,3 +72,33 @@ class TeamsChannel(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+
+class Classroom(Base):
+    """A physical teaching room from UBB's legenda page."""
+
+    __tablename__ = "classrooms"
+
+    room_code = Column(String, primary_key=True)  # "DC508", "C310", "2/I"
+    building_name = Column(String, nullable=False)  # raw location text from the legenda
+    building_group = Column(String, nullable=False, index=True)  # filter pill, see utils.BUILDING_GROUPS
+    target_lat = Column(Float, nullable=False)
+    target_lng = Column(Float, nullable=False)
+    is_excluded = Column(Boolean, nullable=False, default=False)  # virtual, catedra, online, ...
+
+
+class RoomOccupancySlot(Base):
+    """One weekly template slot of a room, scraped from `sali/{room}.html`."""
+
+    __tablename__ = "room_occupancy_slots"
+
+    id = Column(String, primary_key=True)  # deterministic UUIDv5 (see scraper.sync_classrooms_and_occupancy)
+    room_code = Column(String, ForeignKey("classrooms.room_code", ondelete="CASCADE"), nullable=False, index=True)
+    academic_year = Column(Integer, nullable=False)  # start year, e.g. 2026 for 2026-2027
+    semester = Column(Integer, nullable=False)  # 1 or 2
+    day_of_week = Column(Integer, nullable=False, index=True)  # 0 = Monday .. 6 = Sunday
+    start_minute = Column(Integer, nullable=False)  # minutes since local midnight
+    end_minute = Column(Integer, nullable=False)
+    frequency = Column(String, nullable=False, default="")  # "", "sapt. 1", "sapt. 2"
+    subject = Column(String, nullable=True)
+    formatia = Column(String, nullable=True)

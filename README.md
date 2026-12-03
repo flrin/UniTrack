@@ -59,6 +59,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `UBB_ORAR_BASE_URL` | Optional full override for `https://www.cs.ubbcluj.ro/files/orar/{year}-{semester}` | Derived from `ACADEMIC_YEAR` & `ACADEMIC_SEMESTER` |
 | `STUDENT_SCHEDULE_BASE_URL` | Optional override for the tabular schedules directory | `{UBB_ORAR_BASE_URL}/tabelar` |
 | `GOOGLE_MAPS_API_KEY` | Optional API key for Google Maps Geocoding API (`GOOGLE_GEOCODING_API_KEY` / `GOOGLE_API_KEY` also accepted; falls back to campus coordinates if unset) | *None* (uses campus-building fallback logic) |
+| `SCRAPE_ALL_ROOM_TIMETABLES` | Set to `0` to skip per-room timetable scraping during `POST /api/schedule/refresh` and `POST /api/rooms/sync` (tests set `0`) | `1` |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -98,6 +99,7 @@ A role-based web application for automated university attendance using HTML5 Geo
     ├── requirements.txt
     ├── database.py          # SQLAlchemy engine, session management, and Base
     ├── models.py            # SQLAlchemy ORM models (User, ClassSession, AttendanceRecord)
+    ├── room_availability.py # Free-room computation from weekly room templates (feature 02)
     ├── schemas.py           # Pydantic request/response schemas
     ├── utils.py             # Haversine distance, group parsing, academic calendar & dynamic URL builders
     ├── scraper.py           # On-demand & full-semester HTML/PDF parsing, geocoding, and seeding
@@ -121,7 +123,9 @@ The `scraper.py` pipeline handles base schedules, room mappings, optional (elect
   * Data is housed in a table with columns: Ziua, Orele, Frecventa, Sala, Anul, Formatia, Tipul, Disciplina.
 * **Classroom Locations & Geocoding:** `https://www.cs.ubbcluj.ro/files/orar/{year}-{semester}/sali/legenda.html`
   * HTML table mapping the shortcode `Sala` to the physical `Localizarea`.
-  * Geocodes addresses primarily via the Google Maps Geocoding API if `GOOGLE_MAPS_API_KEY` is configured, with built-in fallbacks for known UBB buildings (Cantemir, FSEGA, Mathematica, NTT Data, etc.).
+  * Geocodes addresses primarily via the Google Maps Geocoding API if `GOOGLE_MAPS_API_KEY` is configured, with built-in fallbacks for known UBB buildings (Cantemir, FSEGA, Mathematica, NTT Data, etc.; the Cantemir fallback is `46.7729, 23.6213`, str. Teodor Mihali nr. 56).
+* **Room Timetables (feature 02):** `https://www.cs.ubbcluj.ro/files/orar/{year}-{semester}/sali/{room}.html`, one page per physical room. Codes containing `/` (e.g. `2/I`) try `%2F` first and `_` second. Tables are read by header name (Ziua, Orele, Frecventa, Anul/Formatia, Tipul, Disciplina, Cadrul didactic). Runs only from `POST /api/schedule/refresh` and `POST /api/rooms/sync`, never from `POST /api/seed`. A room whose page returns 404 on both filenames is listed in `rooms_skipped` and loses its slots; other failures keep the room's existing slots.
+  * Teaching weeks count from the Monday of the week containing October 1 (semester 1) or 1 February (semester 2, an assumption to verify against UBB's calendar). Break weeks are not modelled yet.
 * **Optional Courses (Electives):** `https://www.cs.ubbcluj.ro/lista-cursurilor-optionale-alese-pentru-anul-universitar-{year}-{year + 1}/`
   * Navigates `<td class="lyf_td_filename">` links, downloads undergraduate elective PDFs in memory with `pypdf`, and marks matching `ClassSession` rows with `is_optional = True`.
 * **Academic Calendar, Multi-Week Expansion & Time Normalization:**
@@ -157,8 +161,8 @@ Do not invent fields. Use these exact structures for database rows and frontend 
   "start_time": "2026-10-30T10:00:00Z",
   "end_time": "2026-10-30T12:00:00Z",
   "building_name": "Univ Dimitrie Cantemir, etaj 5",
-  "target_lat": 46.5743,
-  "target_lng": 23.7841,
+  "target_lat": 46.7729,
+  "target_lng": 23.6213,
   "radius_meters": 100,
   "required_group": "933/1",   // Can be base group ("933"), semi-group ("933/1"), or year ("IE3")
   "is_optional": false,
@@ -201,6 +205,36 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 
 Empty `class_type` and `required_group` are stored as `""` (not `NULL`) so the unique constraint `(teacher_id, subject, class_type, required_group)` holds on SQLite. The API returns them as `null`.
 
+**Classroom (one row per physical room, from the legenda)**
+
+```json
+{
+  "room_code": "DC508",
+  "building_name": "Univ Dimitrie Cantemir, etaj 5",
+  "building_group": "Dimitrie Cantemir", // Filter pill, see utils.BUILDING_GROUPS
+  "target_lat": 46.7729,
+  "target_lng": 23.6213,
+  "is_excluded": false // true for virtual, catedra, online and Teams entries
+}
+```
+
+**RoomOccupancySlot (weekly template, from `sali/{room}.html`)**
+
+```json
+{
+  "id": "uuid",                // Deterministic UUIDv5 of room, year, semester, weekday, times, frequency, subject
+  "room_code": "DC508",
+  "academic_year": 2026,
+  "semester": 1,
+  "day_of_week": 0,           // 0 = Monday .. 6 = Sunday
+  "start_minute": 600,        // 10:00 local
+  "end_minute": 720,          // 12:00 local
+  "frequency": "sapt. 1",     // "" every week, "sapt. 1" odd weeks, "sapt. 2" even weeks
+  "subject": "Interactiunea om-calculator",
+  "formatia": "933/1"
+}
+```
+
 ## API Contracts
 
 Frontend and Backend teams must adhere to these exact endpoints and payloads.
@@ -232,8 +266,8 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
     "building_name": "Univ Dimitrie Cantemir, etaj 5",
     "room": "DC508",
     "class_type": "Laborator",
-    "target_lat": 46.5743,
-    "target_lng": 23.7841,
+    "target_lat": 46.7729,
+    "target_lng": 23.6213,
     "start_time": "2026-10-30T08:00:00Z",
     "end_time": "2026-10-30T10:00:00Z",
     "status": "Pending",
@@ -344,7 +378,9 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
       "sessions_updated": 1393,
       "sessions_deleted": 0,
       "total_sessions": 1393,
-      "attendance_records_preserved": 12
+      "attendance_records_preserved": 12,
+      "rooms_synced": 73,
+      "rooms_skipped": ["2/I"]
     }
     ```
 
@@ -370,12 +406,28 @@ Teachers attach a Teams join code and/or channel link to a subject, optionally n
   * **Backend Logic:** Distinct channels resolved for the student's sessions, sorted by subject then id. Returns `[]` when the student has no group.
 * **Embedded field:** `GET /api/student/schedule` and `GET /api/teacher/classes` add `teams` (summary or `null`) to each class. Resolution is cached per request, so the endpoints do not issue one lookup per class.
 
+### 8. Free Classrooms (Free Classroom Finder)
+
+Physical rooms with no class on the room timetable right now, on the campus clock. Built from the `RoomOccupancySlot` template for the current weekday and teaching-week parity. Excluded rooms (virtual, catedra, online, Teams) are never listed.
+
+* **`GET /api/rooms/free`** (any authenticated user)
+  * **Query params:** `building` (exact `building_group`), `include_soon` (`bool`, default `false`), `at` (ISO 8601 for previews; naive values are UTC), `lat` & `lng` (user position for distance), `sort_by` (`duration` | `distance`, default `duration`).
+  * **Status rules:** a room whose current busy block ends within 15 minutes is `free_soon` and is returned only with `include_soon=true`. A room busy for longer is not listed.
+  * **Ordering:** `free_now` before `free_soon`. Then the longest free window (`duration`), or the nearest room first with rooms lacking a distance last (`distance`).
+  * **Labels:** `Free until HH:MM (X min)`, `Free for rest of day`, or `Free at HH:MM (in M min)` with ` · until HH:MM` when a later class follows.
+  * **Response (200 OK):** `[{"room_code": "C310", "building_name": "Cladirea FSEGA", "building_group": "FSEGA", "target_lat": 46.7732, "target_lng": 23.6236, "status": "free_now", "status_label": "Free until 14:00 (95 min)", "free_until_time": "14:00", "free_for_minutes": 95, "free_in_minutes": null, "distance_meters": 120.4, "next_class_subject": "Baze de date"}]`
+  * Returns `[]` outside teaching weeks (July–September, before the semester's first Monday, after week 14).
+* **`GET /api/rooms/all`** (any authenticated user): `[{"room_code", "building_name", "building_group", "target_lat", "target_lng"}]`, non-excluded rooms ordered by building group, then code.
+* **`POST /api/rooms/sync`** (teacher only): re-scrapes the room legend and room timetables without reseeding class sessions.
+  * **Response (200 OK):** `{"status": "success", "rooms_synced": 73, "rooms_skipped": ["2/I"], "slots_written": 1200}`. Returns `{"status": "skipped", ...}` in July–September and `502` when UBB cannot be reached.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
 * **Schedule Display (`ScheduleList`):** Fetches a 7-day rolling window via `GET /api/student/schedule?date=<YYYY-MM-DD>&days=7`, renders today's classes with inline classroom codes (`Room DC508 · ...`) and mapped `class_type` tags (`Curs`→`Lecture`, `Laborator`→`Lab`, `Seminar`→`Seminar`), and reflects backend `Present` (green) and `Left Early` (red) statuses. When a Teams channel resolves for the class, the card shows an MS Teams badge with a **Copy Code** button and an **Open Channel** link (`TeamsChannelBadge`).
 * **Map & Heartbeat (`DashboardPage`, `useAttendanceHeartbeat`, `MapView`):** Polls GPS only while a class window is active (immediate check-in + 60-second cadence), sends `POST /api/student/checkin`, and shares each successful GPS fix along with the active/next class's target coordinates with `MapView`. Missing credentials and HTTP/request errors remain visible as alerts.
 * **Teacher Teams Panel (`TeacherPage`, `TeacherTeamsPanel`):** Below the roster, the teacher picks a scope for the selected class's subject (all classes, this class type, or this group when the class is not a lecture) and saves a join code and/or link via `PUT /api/teacher/teams`. An existing channel for that scope prefills the form; **Remove** calls `DELETE /api/teacher/teams/{channel_id}`. Saving reloads the class list so the student-facing badge updates.
+* **Free Classrooms (`FreeClassroomFinder`):** Shown below the map on the student dashboard and below the teacher's Teams panel. Pills filter by building (only buildings with rooms present), a toggle adds rooms freeing within 15 minutes, and "Nearest to me" takes a one-shot GPS fix (`getCurrentPosition`) for the distance sort. The list refreshes every 60 seconds from `GET /api/rooms/free`.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Use standard Tailwind CSS classes and keep the interface consistent across student and teacher flows.

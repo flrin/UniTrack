@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import AppHeader from '../components/AppHeader'
+import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import LocationOverridePanel from '../components/LocationOverridePanel'
 import MapView from '../components/MapView'
 import ScheduleList from '../components/ScheduleList'
@@ -220,6 +221,7 @@ export default function DashboardPage({
           </p>
         )}
       </section>
+      <FreeClassroomFinder />
     </main>
   )
 }

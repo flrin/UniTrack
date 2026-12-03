@@ -43,10 +43,10 @@ class TestUniTrackScraper(unittest.TestCase):
     # Sub-issue 21: Room Geocoding & Legenda Parsing
     # -----------------------------------------------------------------------
     def test_building_geocoding(self):
-        # Fallback coordinates for Univ Dimitrie Cantemir from README specification
+        # Fallback coordinates for Univ Dimitrie Cantemir, str. Teodor Mihali nr. 56 (feature 02 fix)
         lat, lng, bld = get_building_coords("Univ Dimitrie Cantemir, etaj 5 (str. Teodor Mihali nr. 56)")
-        self.assertAlmostEqual(lat, 46.5743, places=3)
-        self.assertAlmostEqual(lng, 23.7841, places=3)
+        self.assertAlmostEqual(lat, 46.7729, places=3)
+        self.assertAlmostEqual(lng, 23.6213, places=3)
         self.assertIn("Cantemir", bld)
 
         # Fallback coordinates for FSEGA
@@ -89,8 +89,8 @@ class TestUniTrackScraper(unittest.TestCase):
         rooms = scrape_classrooms()
         self.assertGreater(len(rooms), 50)
         self.assertIn("DC508", rooms)
-        self.assertAlmostEqual(rooms["DC508"]["target_lat"], 46.5743, places=3)
-        self.assertAlmostEqual(rooms["DC508"]["target_lng"], 23.7841, places=3)
+        self.assertAlmostEqual(rooms["DC508"]["target_lat"], 46.7729, places=3)
+        self.assertAlmostEqual(rooms["DC508"]["target_lng"], 23.6213, places=3)
 
     # -----------------------------------------------------------------------
     # Sub-issue 22: Student & Teacher Schedule Parsing

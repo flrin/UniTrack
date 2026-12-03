@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import ClassSelector from '../components/ClassSelector'
 import StudentRoster from '../components/StudentRoster'
+import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
 import TeamsChannelBadge from '../components/TeamsChannelBadge'
 import { useRosterPolling } from '../hooks/useRosterPolling'
@@ -197,6 +198,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           selected={selected}
         />
       )}
+      <FreeClassroomFinder />
     </main>
   )
 }

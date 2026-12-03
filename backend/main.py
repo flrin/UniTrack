@@ -1,17 +1,21 @@
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Literal, Optional, Set
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from database import Base, engine, get_db
-from models import AttendanceRecord, ClassSession, TeamsChannel, User
+from models import AttendanceRecord, Classroom, ClassSession, TeamsChannel, User
+from room_availability import compute_availability, format_minute_of_day, load_busy_slots
 from schemas import (
     CheckInPayload,
+    ClassroomItem,
+    FreeRoomItem,
     RosterStudentItem,
     StudentConfigPayload,
     StudentScheduleItem,
@@ -20,7 +24,13 @@ from schemas import (
     TeacherTeamsUpsertPayload,
     TeamsChannelSummary,
 )
-from scraper import ensure_year_code_loaded, refresh_schedule, seed_database
+from scraper import (
+    ensure_year_code_loaded,
+    get_teaching_week_for_date,
+    refresh_schedule,
+    seed_database,
+    sync_classrooms_and_occupancy,
+)
 
 from utils import (
     SPEC_MAP,
@@ -29,6 +39,8 @@ from utils import (
     ensure_utc,
     get_campus_timezone,
     parse_group_components,
+    resolve_academic_year,
+    resolve_semester,
     resolve_year_specialization,
     to_campus_time,
 )
@@ -268,7 +280,7 @@ def trigger_seed(db: Session = Depends(get_db)):
 @app.post("/api/schedule/refresh")
 def trigger_refresh_schedule(db: Session = Depends(get_db)):
     """Refresh the schedule without destroying attendance data."""
-    result = refresh_schedule(db=db)
+    result = refresh_schedule(db=db, sync_room_occupancy=True)
     return result
 
 
@@ -928,3 +940,138 @@ def list_student_teams(
         if channel is not None and channel.id not in resolved:
             resolved[channel.id] = _teams_summary(channel)
     return sorted(resolved.values(), key=lambda item: (item.subject.lower(), item.id))
+
+
+# ---------------------------------------------------------------------------
+# Feature 02: free classroom finder
+# ---------------------------------------------------------------------------
+
+def _parse_at_or_now(value: Optional[str]) -> datetime:
+    """Parse the optional `at` query (ISO 8601; naive values are UTC) or use the server clock."""
+    if not value:
+        return datetime.now(timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="'at' must be an ISO 8601 timestamp")
+    return ensure_utc(parsed)
+
+
+def _free_room_rank(entry) -> int:
+    """free_now before free_soon."""
+    return 0 if entry[1].status == "free_now" else 1
+
+
+@app.get("/api/rooms/free", response_model=List[FreeRoomItem])
+def list_free_rooms(
+    building: Optional[str] = Query(None, description="Exact building_group, e.g. 'FSEGA'"),
+    include_soon: bool = Query(False),
+    at: Optional[str] = Query(None),
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    sort_by: Literal["duration", "distance"] = Query("duration"),
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Rooms free now (or at `at`) on the campus clock. Empty outside teaching weeks."""
+    moment = to_campus_time(_parse_at_or_now(at))
+    day = moment.date()
+    teaching_week = get_teaching_week_for_date(day)
+    semester = resolve_semester(None, today=day)
+    if teaching_week is None or semester is None:
+        return []
+    academic_year = resolve_academic_year(None, today=day)
+    now_minute = moment.hour * 60 + moment.minute
+    busy_by_room = load_busy_slots(db, academic_year, semester, moment.weekday(), teaching_week)
+
+    query = db.query(Classroom).filter(Classroom.is_excluded.is_(False))
+    if building:
+        query = query.filter(Classroom.building_group == building)
+
+    ranked = []
+    for room in query.all():
+        availability = compute_availability(busy_by_room.get(room.room_code, []), now_minute)
+        if availability is None:
+            continue
+        if availability.status == "free_soon" and not include_soon:
+            continue
+        distance = (
+            calculate_distance(lat, lng, room.target_lat, room.target_lng)
+            if lat is not None and lng is not None
+            else None
+        )
+        ranked.append((room, availability, distance))
+
+    if sort_by == "distance":
+        ranked.sort(
+            key=lambda e: (
+                _free_room_rank(e),
+                e[2] is None,
+                e[2] or 0.0,
+                -e[1].window_minutes,
+                e[0].room_code,
+            )
+        )
+    else:
+        ranked.sort(key=lambda e: (_free_room_rank(e), -e[1].window_minutes, e[0].room_code))
+
+    return [
+        FreeRoomItem(
+            room_code=room.room_code,
+            building_name=room.building_name,
+            building_group=room.building_group,
+            target_lat=room.target_lat,
+            target_lng=room.target_lng,
+            status=availability.status,
+            status_label=availability.status_label,
+            free_until_time=(
+                format_minute_of_day(availability.free_until_minute)
+                if availability.free_until_minute is not None
+                else None
+            ),
+            free_for_minutes=availability.free_for_minutes,
+            free_in_minutes=availability.free_in_minutes,
+            distance_meters=round(distance, 1) if distance is not None else None,
+            next_class_subject=availability.next_class_subject,
+        )
+        for room, availability, distance in ranked
+    ]
+
+
+@app.get("/api/rooms/all", response_model=List[ClassroomItem])
+def list_all_rooms(
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Physical rooms for building and room pickers (virtual, catedra and online entries omitted)."""
+    rooms = (
+        db.query(Classroom)
+        .filter(Classroom.is_excluded.is_(False))
+        .order_by(Classroom.building_group, Classroom.room_code)
+        .all()
+    )
+    return [
+        ClassroomItem(
+            room_code=room.room_code,
+            building_name=room.building_name,
+            building_group=room.building_group,
+            target_lat=room.target_lat,
+            target_lng=room.target_lng,
+        )
+        for room in rooms
+    ]
+
+
+@app.post("/api/rooms/sync")
+def trigger_room_sync(
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Re-scrape the room legend and room timetables without reseeding class sessions."""
+    try:
+        result = sync_classrooms_and_occupancy(db)
+        db.commit()
+    except httpx.HTTPError as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"Could not fetch UBB room pages: {exc}")
+    return result
