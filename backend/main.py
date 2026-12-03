@@ -6,7 +6,8 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
-from typing import Dict, List, Literal, Optional, Set
+from collections import defaultdict
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import httpx
 from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, UploadFile, WebSocket
@@ -18,8 +19,10 @@ from sqlalchemy.orm import Session
 
 from commute import build_commute_legs
 from database import Base, SessionLocal, engine, get_db
+from bonus_points import normalize_class_type, rollup_by_subject, round_points, subject_key, unique_subjects
 from models import (
     AttendanceRecord,
+    BonusPointEntry,
     Classroom,
     ClassSession,
     CourseResource,
@@ -66,8 +69,13 @@ from schemas import (
     FreeRoomItem,
     NewsCategory,
     ResourceDeleteResult,
+    BonusPointAwardPayload,
+    BonusPointLogItem,
+    BonusPointResult,
+    BonusPointSummaryItem,
     ResourceType,
     StoredFileItem,
+    SubjectActivitySummary,
     NewsFeedResponse,
     NewsReadResult,
     NewsRefreshResult,
@@ -182,6 +190,18 @@ def get_current_teacher(
         raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
     if user.role != "teacher":
         raise HTTPException(status_code=403, detail="Only teachers can access this resource")
+    return user
+
+
+def get_current_student(
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+) -> User:
+    user: Optional[User] = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User '{user_id}' not found")
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="Only students can access this resource")
     return user
 
 
@@ -692,6 +712,87 @@ def get_teacher_classes(
     return result
 
 
+def _roster_scope(db: Session, teacher: User, session: ClassSession) -> Tuple[List[ClassSession], bool]:
+    """Sessions whose students make up this class roster, and whether it is a consolidated lecture."""
+    is_course = bool(
+        session.class_type and session.class_type.strip().lower() in ("curs", "course", "lecture")
+    )
+    if not is_course:
+        return [session], False
+
+    start_utc = ensure_utc(session.start_time)
+    room_norm = (session.room or "").strip().lower()
+    candidates = (
+        db.query(ClassSession)
+        .filter(
+            ClassSession.subject == session.subject,
+            ClassSession.start_time >= start_utc - timedelta(minutes=1),
+            ClassSession.start_time <= start_utc + timedelta(minutes=1),
+        )
+        .all()
+    )
+    sibling_sessions = [
+        s for s in candidates
+        if bool(s.class_type and s.class_type.strip().lower() in ("curs", "course", "lecture"))
+        and (s.room or "").strip().lower() == room_norm
+        and _is_teacher_assigned_to_class(teacher, s)
+    ]
+    return (sibling_sessions or [session]), True
+
+
+def _student_in_roster_scope(
+    student: User,
+    session: ClassSession,
+    sibling_sessions: List[ClassSession],
+    is_course: bool,
+) -> bool:
+    if student.role != "student" or not student.group:
+        return False
+    if not is_course:
+        return _student_matches_session(student, session)
+    for s in sibling_sessions:
+        if _student_matches_session(student, s):
+            return True
+    year_codes = {
+        resolve_year_specialization(s.required_group)
+        for s in sibling_sessions
+        if s.required_group
+    }
+    if resolve_year_specialization(student.group) in year_codes:
+        if session.is_optional:
+            student_optionals = [o.strip().lower() for o in (student.optionals or [])]
+            return session.subject.strip().lower() in student_optionals
+        return True
+    return False
+
+
+def _bonus_totals_for_roster(
+    db: Session, session: ClassSession, student_ids: List[str]
+) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """Per student: points awarded in this class session, and points for this subject over the semester."""
+    if not student_ids:
+        return {}, {}
+    canonical = canonical_session_id(db, session)
+    wanted = subject_key(session.subject)
+    rows = (
+        db.query(BonusPointEntry)
+        .filter(BonusPointEntry.student_id.in_(student_ids), BonusPointEntry.is_voided.is_(False))
+        .all()
+    )
+    in_session: Dict[str, float] = defaultdict(float)
+    in_subject: Dict[str, float] = defaultdict(float)
+    for entry in rows:
+        if subject_key(entry.subject) != wanted:
+            continue
+        in_subject[entry.student_id] += entry.points
+        if entry.class_session_id == canonical:
+            in_session[entry.student_id] += entry.points
+    return (
+        {sid: round_points(value) for sid, value in in_session.items()},
+        {sid: round_points(value) for sid, value in in_subject.items()},
+    )
+
+
 @app.get("/api/teacher/roster/{class_id}", response_model=List[RosterStudentItem])
 def get_teacher_roster(
     class_id: str,
@@ -708,38 +809,8 @@ def get_teacher_roster(
             status_code=403, detail="You are not authorized to access this class roster"
         )
 
-    is_course = bool(
-        session.class_type and session.class_type.strip().lower() in ("curs", "course", "lecture")
-    )
-    if is_course:
-        start_utc = ensure_utc(session.start_time)
-        room_norm = (session.room or "").strip().lower()
-        candidates = (
-            db.query(ClassSession)
-            .filter(
-                ClassSession.subject == session.subject,
-                ClassSession.start_time >= start_utc - timedelta(minutes=1),
-                ClassSession.start_time <= start_utc + timedelta(minutes=1),
-            )
-            .all()
-        )
-        sibling_sessions = [
-            s for s in candidates
-            if bool(s.class_type and s.class_type.strip().lower() in ("curs", "course", "lecture"))
-            and (s.room or "").strip().lower() == room_norm
-            and _is_teacher_assigned_to_class(teacher, s)
-        ]
-        if not sibling_sessions:
-            sibling_sessions = [session]
-    else:
-        sibling_sessions = [session]
-
+    sibling_sessions, is_course = _roster_scope(db, teacher, session)
     lecture_session_ids = [s.id for s in sibling_sessions]
-    year_codes = {
-        resolve_year_specialization(s.required_group)
-        for s in sibling_sessions
-        if s.required_group
-    }
 
     all_students: List[User] = (
         db.query(User).filter(User.role == "student").all()
@@ -761,28 +832,14 @@ def get_teacher_roster(
             elif (r.last_seen_at or datetime.min) > (existing.last_seen_at or datetime.min):
                 records_by_user[r.user_id] = r
 
-    def student_in_lecture(st: User) -> bool:
-        if st.role != "student" or not st.group:
-            return False
-        if is_course:
-            for s in sibling_sessions:
-                if _student_matches_session(st, s):
-                    return True
-            st_year = resolve_year_specialization(st.group)
-            if st_year in year_codes:
-                if session.is_optional:
-                    st_opts = [o.strip().lower() for o in (st.optionals or [])]
-                    return session.subject.strip().lower() in st_opts
-                return True
-            return False
-        else:
-            return _student_matches_session(st, session)
-
     matching_students = [
         s for s in all_students
-        if student_in_lecture(s) or s.id in records_by_user
+        if _student_in_roster_scope(s, session, sibling_sessions, is_course) or s.id in records_by_user
     ]
     matching_students.sort(key=lambda s: (s.name or "", s.id))
+    session_totals, subject_totals = _bonus_totals_for_roster(
+        db, session, [s.id for s in matching_students]
+    )
 
     now = datetime.now(timezone.utc)
     result: List[RosterStudentItem] = []
@@ -800,6 +857,8 @@ def get_teacher_roster(
                     status="Pending",
                     override=False,
                     last_seen_seconds_ago=None,
+                    session_bonus_points=session_totals.get(student.id, 0.0),
+                    subject_activity_total=subject_totals.get(student.id, 0.0),
                 )
             )
         else:
@@ -830,6 +889,8 @@ def get_teacher_roster(
                     status=effective_status,
                     override=override,
                     last_seen_seconds_ago=last_seen_seconds_ago,
+                    session_bonus_points=session_totals.get(student.id, 0.0),
+                    subject_activity_total=subject_totals.get(student.id, 0.0),
                 )
             )
 
@@ -1893,6 +1954,313 @@ def list_subject_resources(
             or needle in item.author_name.lower()
         ]
     return items
+
+
+# ---------------------------------------------------------------------------
+# Bonus points and activity scores (feature 07)
+# ---------------------------------------------------------------------------
+
+def _bonus_entry_items(db: Session, entries: List[BonusPointEntry]) -> List[BonusPointLogItem]:
+    if not entries:
+        return []
+    user_ids = list({e.student_id for e in entries} | {e.teacher_id for e in entries})
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+    session_ids = list({e.class_session_id for e in entries})
+    sessions = {s.id: s for s in db.query(ClassSession).filter(ClassSession.id.in_(session_ids)).all()}
+
+    items: List[BonusPointLogItem] = []
+    for entry in entries:
+        student = users.get(entry.student_id)
+        teacher = users.get(entry.teacher_id)
+        session = sessions.get(entry.class_session_id)
+        created_at = ensure_utc(entry.created_at)
+        items.append(
+            BonusPointLogItem(
+                id=entry.id,
+                student_id=entry.student_id,
+                student_name=student.name if student else "",
+                teacher_id=entry.teacher_id,
+                teacher_name=teacher.name if teacher else "",
+                class_session_id=entry.class_session_id,
+                session_date=ensure_utc(session.start_time) if session else created_at,
+                subject=entry.subject,
+                class_type=entry.class_type,
+                points=round_points(entry.points),
+                reason=entry.reason,
+                is_voided=bool(entry.is_voided),
+                created_at=created_at,
+            )
+        )
+    return items
+
+
+def _student_bonus_totals(
+    db: Session, student_id: str, subject: str, class_session_id: str
+) -> Tuple[float, float]:
+    """(points in this class session, points for this subject), voided entries excluded."""
+    wanted = subject_key(subject)
+    session_total = 0.0
+    subject_total = 0.0
+    rows = (
+        db.query(BonusPointEntry)
+        .filter(BonusPointEntry.student_id == student_id, BonusPointEntry.is_voided.is_(False))
+        .all()
+    )
+    for entry in rows:
+        if subject_key(entry.subject) != wanted:
+            continue
+        subject_total += entry.points
+        if entry.class_session_id == class_session_id:
+            session_total += entry.points
+    return round_points(session_total), round_points(subject_total)
+
+
+def _bonus_result(db: Session, entry: BonusPointEntry) -> BonusPointResult:
+    session_total, subject_total = _student_bonus_totals(
+        db, entry.student_id, entry.subject, entry.class_session_id
+    )
+    return BonusPointResult(
+        entry=_bonus_entry_items(db, [entry])[0],
+        session_bonus_points=session_total,
+        subject_activity_total=subject_total,
+    )
+
+
+def _teacher_visible_entries(db: Session, teacher: User, entries: List[BonusPointEntry]) -> List[BonusPointEntry]:
+    """Entries the teacher awarded, plus entries in a class the teacher is assigned to."""
+    other_session_ids = list({e.class_session_id for e in entries if e.teacher_id != teacher.id})
+    sessions: Dict[str, ClassSession] = {}
+    if other_session_ids:
+        sessions = {s.id: s for s in db.query(ClassSession).filter(ClassSession.id.in_(other_session_ids)).all()}
+    return [
+        e for e in entries
+        if e.teacher_id == teacher.id
+        or (e.class_session_id in sessions and _is_teacher_assigned_to_class(teacher, sessions[e.class_session_id]))
+    ]
+
+
+def _bonus_query(
+    db: Session,
+    subject: Optional[str] = None,
+    class_type: Optional[str] = None,
+    student_id: Optional[str] = None,
+    class_session_id: Optional[str] = None,
+):
+    query = db.query(BonusPointEntry)
+    if subject and subject.strip():
+        query = query.filter(func.lower(BonusPointEntry.subject) == subject_key(subject))
+    if class_type and class_type.strip():
+        query = query.filter(BonusPointEntry.class_type == normalize_class_type(class_type))
+    if student_id:
+        query = query.filter(BonusPointEntry.student_id == student_id)
+    if class_session_id:
+        query = query.filter(BonusPointEntry.class_session_id == class_session_id)
+    return query
+
+
+def _student_enrolled_subjects(db: Session, student: User) -> List[str]:
+    """Subjects on the student's activity page: schedule, chosen electives, and any subject with points."""
+    schedule_subjects: List[str] = []
+    if student.group:
+        schedule_subjects = [s.subject for s in _student_sessions_query(db, student).all()]
+    point_subjects = [
+        row[0]
+        for row in db.query(BonusPointEntry.subject)
+        .filter(BonusPointEntry.student_id == student.id)
+        .distinct()
+        .all()
+    ]
+    return unique_subjects(schedule_subjects + list(student.optionals or []) + point_subjects)
+
+
+@app.post("/api/teacher/bonus-points", response_model=BonusPointResult, status_code=201)
+def award_bonus_points(
+    payload: BonusPointAwardPayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Records a bonus or deduction for one student in one class, then pushes it to that student."""
+    session = _require_assigned_session(db, teacher, payload.class_id)
+    student: Optional[User] = db.get(User, payload.student_id)
+    if student is None or student.role != "student":
+        raise HTTPException(status_code=404, detail=f"Student '{payload.student_id}' not found")
+
+    sibling_sessions, is_course = _roster_scope(db, teacher, session)
+    on_roster = _student_in_roster_scope(student, session, sibling_sessions, is_course)
+    has_record = (
+        db.query(AttendanceRecord.id)
+        .filter(
+            AttendanceRecord.user_id == student.id,
+            AttendanceRecord.class_session_id.in_([s.id for s in sibling_sessions]),
+        )
+        .first()
+        is not None
+    )
+    if not on_roster and not has_record:
+        raise HTTPException(status_code=403, detail="Student is not enrolled in this class")
+
+    canonical = canonical_session_id(db, session)
+    entry = BonusPointEntry(
+        student_id=student.id,
+        teacher_id=teacher.id,
+        class_session_id=canonical,
+        subject=session.subject.strip(),
+        class_type=normalize_class_type(session.class_type),
+        points=payload.points,
+        reason=payload.reason,
+        source_type="manual",
+        is_voided=False,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+
+    result = _bonus_result(db, entry)
+    ws_manager.publish_threadsafe(
+        make_envelope(
+            "bonus.awarded",
+            canonical,
+            {
+                "entry_id": entry.id,
+                "class_session_id": canonical,
+                "subject": entry.subject,
+                "class_type": entry.class_type,
+                "points": result.entry.points,
+                "reason": entry.reason,
+                "session_bonus_points": result.session_bonus_points,
+                "subject_activity_total": result.subject_activity_total,
+            },
+        ),
+        user_ids=[student.id],
+    )
+    return result
+
+
+@app.post("/api/teacher/bonus-points/{entry_id}/void", response_model=BonusPointResult)
+def void_bonus_point(
+    entry_id: str,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Voids an entry. The row stays for the audit trail but no longer counts toward any total."""
+    entry: Optional[BonusPointEntry] = db.get(BonusPointEntry, entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Bonus point entry '{entry_id}' not found")
+    if not _teacher_visible_entries(db, teacher, [entry]):
+        raise HTTPException(status_code=403, detail="You are not allowed to void this entry")
+    if not entry.is_voided:
+        entry.is_voided = True
+        db.commit()
+        db.refresh(entry)
+    return _bonus_result(db, entry)
+
+
+@app.get("/api/teacher/bonus-points", response_model=List[BonusPointLogItem])
+def list_bonus_points(
+    subject: Optional[str] = Query(None),
+    class_id: Optional[str] = Query(None),
+    class_type: Optional[str] = Query(None),
+    student_id: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Itemised ledger for the teacher's own classes, newest first. Voided entries stay listed with is_voided."""
+    class_session_id: Optional[str] = None
+    if class_id:
+        session: Optional[ClassSession] = db.get(ClassSession, class_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"ClassSession '{class_id}' not found")
+        class_session_id = canonical_session_id(db, session)
+    entries = (
+        _bonus_query(db, subject, class_type, student_id, class_session_id)
+        .order_by(BonusPointEntry.created_at.desc())
+        .all()
+    )
+    return _bonus_entry_items(db, _teacher_visible_entries(db, teacher, entries))
+
+
+@app.get("/api/teacher/bonus-points/summary", response_model=List[BonusPointSummaryItem])
+def summarize_bonus_points(
+    subject: Optional[str] = Query(None),
+    group: Optional[str] = Query(None),
+    class_type: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Semester totals per student and subject for the teacher's own classes. Voided entries are excluded."""
+    entries = _bonus_query(db, subject, class_type).filter(BonusPointEntry.is_voided.is_(False)).all()
+    entries = _teacher_visible_entries(db, teacher, entries)
+    if not entries:
+        return []
+
+    students = {
+        u.id: u
+        for u in db.query(User).filter(User.id.in_(list({e.student_id for e in entries}))).all()
+    }
+    group_key = (group or "").strip().lower()
+    rows_by_student: Dict[str, List[Tuple[str, str, float]]] = defaultdict(list)
+    for entry in entries:
+        student = students.get(entry.student_id)
+        if student is None:
+            continue
+        if group_key and (student.group or "").strip().lower() != group_key:
+            continue
+        rows_by_student[student.id].append((entry.subject, entry.class_type, entry.points))
+
+    summaries: List[BonusPointSummaryItem] = []
+    for student_id, rows in rows_by_student.items():
+        student = students[student_id]
+        for totals in rollup_by_subject(rows).values():
+            summaries.append(
+                BonusPointSummaryItem(
+                    student_id=student.id,
+                    student_name=student.name or "",
+                    group=student.group or "",
+                    subject=totals.subject,
+                    total_points=totals.total,
+                    breakdown_by_type=totals.breakdown,
+                )
+            )
+    summaries.sort(key=lambda item: (item.subject.casefold(), item.student_name.casefold(), item.student_id))
+    return summaries
+
+
+@app.get("/api/student/activity-scores", response_model=List[SubjectActivitySummary])
+def get_student_activity_scores(
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Activity totals for every enrolled subject (zeros included) and the student's own ledger. Voided entries are hidden."""
+    entries = (
+        db.query(BonusPointEntry)
+        .filter(BonusPointEntry.student_id == student.id, BonusPointEntry.is_voided.is_(False))
+        .order_by(BonusPointEntry.created_at.desc())
+        .all()
+    )
+    items_by_id = {item.id: item for item in _bonus_entry_items(db, entries)}
+    ids_by_subject: Dict[str, List[str]] = defaultdict(list)
+    for entry in entries:
+        ids_by_subject[subject_key(entry.subject)].append(entry.id)
+    totals = rollup_by_subject((e.subject, e.class_type, e.points) for e in entries)
+
+    summaries: List[SubjectActivitySummary] = []
+    for subject in _student_enrolled_subjects(db, student):
+        key = subject_key(subject)
+        subject_totals = totals.get(key)
+        bonus_total = subject_totals.total if subject_totals else 0.0
+        summaries.append(
+            SubjectActivitySummary(
+                subject=subject,
+                bonus_total=bonus_total,
+                breakdown_by_type=subject_totals.breakdown if subject_totals else {},
+                quiz_total=0.0,
+                lab_total=0.0,
+                continuous_total=round_points(bonus_total),
+                entries=[items_by_id[entry_id] for entry_id in ids_by_subject.get(key, [])],
+            )
+        )
+    return summaries
 
 
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.

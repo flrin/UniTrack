@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -361,6 +361,8 @@ class RosterStudentItem(BaseModel):
     status: str
     override: bool = False
     last_seen_seconds_ago: Optional[int] = None
+    session_bonus_points: float = 0.0  # points awarded in this session (non-voided)
+    subject_activity_total: float = 0.0  # semester bonus points for this subject (non-voided)
 
 
 class TeacherOverridePayload(BaseModel):
@@ -401,3 +403,65 @@ class NewsRefreshResult(BaseModel):
     created: int
     total: int
     failed_sources: List[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Bonus points and activity scores (feature 07)
+# ---------------------------------------------------------------------------
+
+class BonusPointAwardPayload(BaseModel):
+    class_id: str
+    student_id: str
+    points: float = Field(..., allow_inf_nan=False, ge=-100.0, le=100.0)
+    reason: Optional[str] = Field(None, max_length=240)
+
+    @model_validator(mode="after")
+    def _validate_points_and_reason(self):
+        if self.points == 0:
+            raise ValueError("points must be non-zero")
+        self.reason = (self.reason or "").strip() or None
+        if self.points < 0 and self.reason is None:
+            raise ValueError("a reason is required when removing points")
+        return self
+
+
+class BonusPointLogItem(BaseModel):
+    id: str
+    student_id: str
+    student_name: str
+    teacher_id: str
+    teacher_name: str
+    class_session_id: str
+    session_date: datetime
+    subject: str
+    class_type: str
+    points: float
+    reason: Optional[str] = None
+    is_voided: bool
+    created_at: datetime
+
+
+class BonusPointResult(BaseModel):
+    """The entry that was written or voided, plus the student's refreshed totals."""
+    entry: BonusPointLogItem
+    session_bonus_points: float
+    subject_activity_total: float
+
+
+class BonusPointSummaryItem(BaseModel):
+    student_id: str
+    student_name: str
+    group: str
+    subject: str
+    total_points: float
+    breakdown_by_type: Dict[str, float]
+
+
+class SubjectActivitySummary(BaseModel):
+    subject: str
+    bonus_total: float
+    breakdown_by_type: Dict[str, float]
+    quiz_total: float = 0.0  # filled by feature 10
+    lab_total: float = 0.0  # filled by feature 08
+    continuous_total: float
+    entries: List[BonusPointLogItem]

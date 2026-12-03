@@ -10,12 +10,14 @@ import MapView from '../components/MapView'
 import NotificationPermissionBar from '../components/NotificationPermissionBar'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import ScheduleList from '../components/ScheduleList'
+import StudentActivityScores from '../components/StudentActivityScores'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
 import { useNow } from '../hooks/useNow'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { getStudentBroadcasts, parseBroadcastItem } from '../services/broadcastService'
+import { parseBonusAwardedEvent } from '../services/bonusPointService'
 import { GeolocationError, type GeoPoint } from '../services/geolocationService'
 import { sendBrowserNotification } from '../services/notificationService'
 import { getStudentSchedule } from '../services/studentService'
@@ -23,6 +25,7 @@ import type { BroadcastItem, RealtimeEnvelope } from '../types/broadcast'
 import type { ScheduleItem, StudentConfig } from '../types/student'
 import { getActiveClasses, getRelevantClass } from '../utils/classTime'
 import { broadcastTitle } from '../utils/broadcasts'
+import { bonusToastMessage } from '../utils/bonusPoints'
 import { uniqueSubjects } from '../utils/resources'
 import {
   buildBuildingPresets,
@@ -47,6 +50,7 @@ export default function DashboardPage({
   const [refreshKey, setRefreshKey] = useState(0)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [detailsItem, setDetailsItem] = useState<ScheduleItem | null>(null)
+  const [activityKey, setActivityKey] = useState(0)
   const [overrideState, setOverrideState] = useState<LocationOverrideState>({
     mode: 'gps',
   })
@@ -54,6 +58,12 @@ export default function DashboardPage({
 
   // A new broadcast shows a toast and a browser notification. Either broadcast event refetches the data.
   const handleRealtime = (event: RealtimeEnvelope) => {
+    if (event.type === 'bonus.awarded') {
+      const award = parseBonusAwardedEvent(event.payload)
+      if (award) setToastMessage(bonusToastMessage(award))
+      setActivityKey((prev) => prev + 1)
+      return
+    }
     if (event.type === 'broadcast.deleted') {
       setRefreshKey((prev) => prev + 1)
       return
@@ -237,6 +247,11 @@ export default function DashboardPage({
             <p>{config.optionals.join(', ')}</p>
           </div>
         )}
+      </section>
+      <section className="dashboard-card">
+        <h2>Subject activity &amp; scores</h2>
+        <p className="intro">Bonus points from in-class activity, counted per subject.</p>
+        <StudentActivityScores refreshKey={activityKey} />
       </section>
       <NotificationPermissionBar />
       <CommuteAlertCard />

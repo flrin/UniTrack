@@ -350,6 +350,26 @@ Schedule effects are derived at read time, not written onto `ClassSession`. The 
 
 Deleting a resource removes its `StoredFile` only when nothing else references the file. A `SET NULL` reference never deletes the file from disk.
 
+**BonusPointEntry (append-only activity ledger; a mistake is voided, never deleted)**
+
+```json
+{
+  "id": "uuid",
+  "student_id": "uuid",
+  "teacher_id": "uuid", // the awarding teacher
+  "class_session_id": "canonical lecture id",
+  "subject": "Baze de date",
+  "class_type": "Curs", // "Curs" | "Seminar" | "Laborator" | "Other"
+  "points": 0.25, // non-zero, between -100 and 100
+  "reason": null, // required (non-empty) when points < 0
+  "source_type": "manual",
+  "is_voided": false,
+  "created_at": "2026-11-09T12:00:00Z"
+}
+```
+
+Totals sum only rows with `is_voided = false`, per subject and per class type, rounded to 4 decimals once at the end.
+
 ## API Contracts
 
 Frontend and Backend teams must adhere to these exact endpoints and payloads.
@@ -580,7 +600,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Effects on other endpoints:** `GET /api/student/schedule` and `GET /api/teacher/classes` return the effective room, times, `delay_minutes`, `is_cancelled`, `scheduled_room`, and `latest_broadcast`. Check-in returns `409` for a cancelled class. `GET /api/rooms/free` treats moved, delayed, and cancelled classes as busy in their new place and time.
 * **`WS /ws/user`:** personal channel for any signed-in user. Auth: `?token=<uuid>`, or if there is no query token, a first text frame `{"type": "auth", "token": "<uuid>"}` within 5 seconds. Closes with `4001` for a missing or unknown token.
 * **`WS /ws/session/{class_id}`:** class channel keyed by the canonical id. Same auth. A teacher must be assigned to the class and a student must match it, otherwise the socket closes with `4003`.
-* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`) and `broadcast.deleted` (payload `{id, class_session_id, reverted}`). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
+* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), and `bonus.awarded` (see §13). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
 * **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
 
 ### 12. Class Materials, Resource Library & File Downloads
@@ -595,6 +615,16 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`GET /api/subjects/{subject}/resources`:** the subject library, newest class first. Query: `resource_type`, `verified_only=true`, `search`. Open to teachers of the subject and to students with it in their schedule or electives (`403` otherwise).
 * **Item fields:** `author_name`, `session_date`, `session_time`, `class_type`, `file` (`{file_id, filename, content_type, size_bytes, download_url}`), `external_url`, `can_manage`, and `can_verify`.
 * **Lab tickets (feature 09):** when that feature lands, its file reference is added to `storage.is_file_referenced` and `main._can_view_file`.
+
+### 13. Bonus Points & Activity Scores
+
+* **`POST /api/teacher/bonus-points`** (teacher, `201`): body `{"class_id": "uuid", "student_id": "uuid", "points": 0.25, "reason": "optional, max 240"}`. `422` for zero or out-of-range points, or a removal without a reason. `403` when the teacher is not assigned to the class, or the student is not enrolled in it. `404` for an unknown student. Stores the entry on the canonical class id and pushes `bonus.awarded` to the student. **Response:** `{"entry": BonusPointLogItem, "session_bonus_points": 0.5, "subject_activity_total": 1.25}`.
+* **`POST /api/teacher/bonus-points/{entry_id}/void`:** sets `is_voided`, so the entry leaves every total but stays in the ledger. Allowed for the awarding teacher or any teacher assigned to the class (`403` otherwise). Idempotent. Returns the same shape as the award.
+* **`GET /api/teacher/bonus-points`:** the itemised ledger for the teacher's own classes, newest first. Query: `subject`, `class_id`, `class_type`, `student_id`. Voided entries stay listed with `is_voided: true`.
+* **`GET /api/teacher/bonus-points/summary`:** semester totals per student and subject for the teacher's classes. Query: `subject`, `group`, `class_type`. Items: `{student_id, student_name, group, subject, total_points, breakdown_by_type}`. Voided entries are excluded.
+* **`GET /api/student/activity-scores`** (student token): one item per enrolled subject, zeros included, alphabetical. The subjects come from the student's schedule, chosen electives, and any subject with points. Items: `{subject, bonus_total, breakdown_by_type, quiz_total: 0, lab_total: 0, continuous_total, entries}`. `quiz_total` and `lab_total` stay `0` until features 08 and 10 fill them. Only the student's own non-voided entries are listed.
+* **`GET /api/teacher/roster/{class_id}`:** each row adds `session_bonus_points` (this class session) and `subject_activity_total` (the semester, for this subject).
+* **`bonus.awarded` (`WS /ws/user`):** the payload is `{entry_id, class_session_id, subject, class_type, points, reason, session_bonus_points, subject_activity_total}`. A void is not pushed. The student sees it on the next refresh.
 
 ## Student Dashboard Flow
 
@@ -612,6 +642,9 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Teacher broadcasts (`useWebSocket`, `BroadcastFeed`, `ScheduleList`):** The dashboard keeps one socket open to `/ws/user`. A `broadcast.created` event shows a toast and a browser notification, then the schedule and the 7-day announcement list refetch. A `broadcast.deleted` event refetches only. Schedule cards show **Moved to {room}**, **Delayed +N min**, or **Cancelled** badges. Start and end times use the effective (delayed) values, so Waiting and Tracking phases follow the delay. Cancelled classes are left out of the attendance heartbeat, the map, and the "current class" logic. The **Teacher announcements** card lists the broadcasts.
 * **Class materials (`ClassDetailDrawer`):** Each schedule card has a **Materials** button that opens a side drawer for that class date. It lists the attachments and notes, with the badges **Official material**, **✓ Teacher-verified**, **● Attended session**, and **Pinned**. A form adds a file, a link, or both. Files open through a download grant. Escape or a click on the backdrop closes the drawer.
 * **Resource library (`ResourceLibraryPanel`):** Subject picker (from the student's schedule), type filter, search, and a "verified only" toggle. Items are grouped by class date, newest first.
+* **Subject Activity & Scores (`StudentActivityScores`):** A card per enrolled subject with the total (`continuous_total`, in pts), pills for lecture, seminar, and lab points (non-zero only), and a collapsible activity log (date, class type, signed points, instructor, note). A `bonus.awarded` event shows a toast such as "+0.25 pts in Baze de date!" and reloads the cards.
+* **Roster quick awards (`StudentRoster`, `BonusPointPopover`):** On the teacher page each student row has an **Activity** cell (`1.25 pts (+0.25 today)`) and three one-tap pills (**+0.25**, **+0.5**, **+1.0**) that award immediately. **+ Custom / −** opens a panel with a free number (step 0.25, ±100) and a note. A note is required when removing points. The panel also lists this class's entries for the student, with **Void** on each.
+* **Subject totals (`TeacherActivitySummary`):** Below the teacher's Teams panel. Pick a subject and a class type to see each student's semester total and breakdown, then **Export CSV**. Voided entries are not counted.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.
