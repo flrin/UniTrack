@@ -282,6 +282,27 @@ There is **no author column**. The table has no reference to `users`.
 }
 ```
 
+**ExamSession (exams, colocvii, and retakes, feature 13)**
+
+```json
+{
+  "id": "uuid",
+  "teacher_id": "uuid",
+  "subject": "Baze de date",
+  "exam_type": "Exam", // "Exam" | "Retake" | "Colocviu"
+  "target_scope": "933", // "optional", "retake_pool", "933/1", "933", "931-932", or a year code such as "IE3"
+  "start_time": "2026-12-10T07:00:00Z",
+  "end_time": "2026-12-10T09:00:00Z", // always after start_time
+  "primary_room": "DC508", // a Classroom.room_code
+  "building_name": "Univ Dimitrie Cantemir",
+  "seat_splits": [{"label": "931-932 (A-M)", "room": "C310"}, {"label": "933/1", "room": "DC508"}],
+  "seat_split_note": "Bring your student card",
+  "created_at": "2026-12-03T09:00:00Z"
+}
+```
+
+**StudentPinnedRetake (a retake a student chose to follow, unique on `student_id` + `subject`):** `{id, student_id, subject, pinned_at}`. It never changes `User.group`.
+
 **ElectiveReview (one per verified student per course, unique on `user_id` + `subject`):** `{id, user_id, subject, verification_badge, reviewer_year_code, workload_rating, project_heaviness, quality_rating, exam_format, would_recommend, comment, created_at, updated_at}`. `user_id` is for ownership and uniqueness only. It never appears in a public response. Ratings are 1 to 5. `exam_format` is one of Written, Oral, Project, Continuous, Mixed.
 
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
@@ -811,6 +832,18 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`POST /api/teacher/electives/verify`** (teacher, `200`): body `{student_id, subject, academic_year_label?}`. The teacher must teach that optional course (`403` otherwise). The verification is saved as `teacher`, and it updates the badge on any existing review of that course.
 * **Anonymity:** public responses are built from aggregates and review fields only. `user_id` stays in the database for ownership and uniqueness.
 
+### 19. Exam & Retake Session Tracker
+
+* **Publishing (`POST /api/teacher/exams`, `201`):** body `{subject, exam_type, target_scope, start_time, end_time, primary_room, seat_splits: [{label, room}] (max 20), seat_split_note?}`. The teacher must teach the subject (`403` otherwise). `end_time` must be after `start_time` (`422`). `primary_room` and every split room must be a known, non-excluded `Classroom` (`422`), and `building_name` comes from that room.
+* **Editing and deleting:** `PUT /api/teacher/exams/{id}` and `DELETE /api/teacher/exams/{id}` are owner-only (`403` for another teacher, `404` when missing). `GET /api/teacher/exams` lists the exams the teacher created or any exam for a subject they teach, sorted by start time.
+* **Scopes:** `optional`, `retake_pool`, a group (`933/1`), a base group (`933`), a range (`931-932`), or a year code (`IE3`).
+* **Seat splits:** each label is a comma-separated list of tokens. A parenthesised note such as `(A-M)` is display only. For each student the most specific token wins: exact group, then base group, then range, then year code. `resolved_room_for_me` is `null` when no split names the student.
+* **Student view (`GET /api/student/exams`):** returns `{exams, pinned_retake_subjects}`. Only exams that have not ended appear. An exam shows when its scope matches the student's group, when it is an `optional` exam for one of their optionals, or when it is a `Retake` (or `retake_pool`) exam for a subject they pinned. Each item carries `resolved_room_for_me`, `is_pinned_retake`, and `seconds_until_start`.
+* **Retake pins:** `GET /api/exams/subjects` returns the subjects from the timetable and from exams, which feeds the search. `POST /api/student/retakes/pin` (`{subject}`, `404` for an unknown subject) and `DELETE /api/student/retakes/pin/{subject}` add and remove a `StudentPinnedRetake`. Pinning changes no group, so the retake shows up without any change to the student's own group.
+* **Heartbeat isolation:** exams never trigger the GPS heartbeat or `POST /api/student/checkin`. Exam rows are never read by the presence rule and never write an `AttendanceRecord`. The frontend keeps exam data out of `useAttendanceHeartbeat`, and the exam code does not import the check-in or geolocation services.
+* **Student UI ("Exams & retakes" card):** filter pills (All, Exams & Colocvii, Pinned Retakes), a "Next exam in N days" pill for exams within 14 days, and a "Manage pinned retakes" drawer with search. Each exam card has a live countdown (for example `3d 04h 12m`), a "Your room" highlight, and an expandable seat-split table.
+* **Teacher UI ("Exams & retakes" card):** create, edit, and delete exams. A seat split builder adds and removes rows, and room choices come from `GET /api/rooms/all`.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -869,3 +902,4 @@ All frontend components must strictly adhere to a unified "Clean Light Blue" des
 2. **No Extraneous Features:** Do not write code for background location tracking plugins, GPS spoofing prevention, or advanced caching. Follow the MVP scope exactly.
 3. **Automated Heartbeat Logic (Critical):** There are NO "Check In" or "Start Class" buttons on the student UI. The frontend must automatically check the current device time against the schedule and send the geolocation heartbeat at a fixed 60-second cadence when a student is currently in an active class window.
 4. **UX Constraints:** The student UI MUST include a permanent, highly visible warning advising them NOT to lock their screen or close the tab while the class is active.
+5. **Exams Stay Out of Attendance (feature 13):** Exam and retake data never feeds the heartbeat, check-in, or `AttendanceRecord`s. Do not add exam checks to `useAttendanceHeartbeat`, to the attendance schedule, or to the presence rule.

@@ -928,3 +928,69 @@ class ElectiveVerifyResult(BaseModel):
     subject: str
     badge: str
     academic_year_label: Optional[str] = None
+
+
+class SeatSplitItem(BaseModel):
+    label: str = Field(..., min_length=1, max_length=80)  # e.g. "931-932 (A-M)" or "933/1, IE3"
+    room: str = Field(..., min_length=1, max_length=32)  # a Classroom.room_code
+
+
+class ExamPayload(BaseModel):
+    subject: str = Field(..., min_length=1, max_length=200)
+    exam_type: Literal["Exam", "Retake", "Colocviu"]
+    target_scope: str = Field(..., min_length=1, max_length=32)
+    start_time: datetime
+    end_time: datetime
+    primary_room: str = Field(..., min_length=1, max_length=32)
+    seat_splits: List[SeatSplitItem] = Field(default_factory=list, max_length=20)
+    seat_split_note: Optional[str] = Field(None, max_length=280)
+
+    @field_validator("seat_split_note")
+    @classmethod
+    def _strip_note(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class ExamItem(BaseModel):
+    id: str
+    subject: str
+    exam_type: str
+    target_scope: str
+    start_time: datetime
+    end_time: datetime
+    primary_room: str
+    building_name: Optional[str] = None
+    seat_splits: List[SeatSplitItem]
+    seat_split_note: Optional[str] = None
+    created_at: datetime
+
+
+class StudentExamItem(BaseModel):
+    id: str
+    subject: str
+    exam_type: str
+    target_scope: str
+    start_time: datetime
+    end_time: datetime
+    primary_room: str
+    building_name: Optional[str] = None
+    seat_splits: List[SeatSplitItem]
+    seat_split_note: Optional[str] = None
+    resolved_room_for_me: Optional[str] = None  # from the best-matching split, else None
+    is_pinned_retake: bool = False
+    seconds_until_start: int
+
+
+class StudentExamsResponse(BaseModel):
+    exams: List[StudentExamItem]
+    pinned_retake_subjects: List[str]
+
+
+class RetakePinPayload(BaseModel):
+    subject: str = Field(..., min_length=1, max_length=200)
+
+
+class RetakePinsResponse(BaseModel):
+    pinned_retake_subjects: List[str]
