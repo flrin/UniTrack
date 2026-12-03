@@ -44,6 +44,42 @@ class AttendanceRecord(Base):
     check_in_time = Column(DateTime(timezone=True), nullable=True)
     last_seen_at = Column(DateTime(timezone=True), nullable=True)
     override = Column(Boolean, default=False)
+    # True for a visiting-lab check-in (feature 09). Home schedule and attendance metrics ignore these rows.
+    is_makeup_visit = Column(Boolean, default=False, nullable=False)
+
+
+class LabQueueTicket(Base):
+    """One student's place in a lab demo queue. `class_session_id` is the canonical session id.
+
+    `position_order` never changes once assigned except on defer, and is unique per session, so a race on
+    join fails loudly instead of creating two tickets with the same place.
+    """
+
+    __tablename__ = "lab_queue_tickets"
+    __table_args__ = (UniqueConstraint("class_session_id", "position_order", name="uq_lab_queue_position"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    class_session_id = Column(
+        String,
+        ForeignKey("class_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    milestone_id = Column(
+        String,
+        ForeignKey("lab_milestone_definitions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    note = Column(String, nullable=False)
+    attachment_file_id = Column(String, ForeignKey("stored_files.id", ondelete="SET NULL"), nullable=True)
+    is_makeup_visit = Column(Boolean, default=False, nullable=False)
+    status = Column(String, nullable=False, default="waiting")  # waiting | grading | done | cancelled
+    position_order = Column(Integer, nullable=False)
+    deferred_count = Column(Integer, nullable=False, default=0)
+    joined_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    called_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class TeamsChannel(Base):

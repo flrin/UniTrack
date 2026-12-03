@@ -197,6 +197,28 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 }
 ```
 
+`AttendanceRecord.is_makeup_visit` (feature 09) is `true` only for a visiting-lab check-in. Home schedule and attendance metrics ignore those rows. Existing databases gain the column at startup (`_add_missing_columns` in `backend/main.py`).
+
+**LabQueueTicket (lab demo queue, one row per student visit to a queue)**
+
+```json
+{
+  "id": "uuid",
+  "class_session_id": "canonical lab id",
+  "student_id": "uuid",
+  "milestone_id": "uuid or null",
+  "note": "Lab 2 make-up, binary search",
+  "attachment_file_id": "uuid or null",
+  "is_makeup_visit": false,
+  "status": "waiting", // "waiting" | "grading" | "done" | "cancelled"
+  "position_order": 3, // unique per lab, never renumbered; the shown position is a rank
+  "deferred_count": 0,
+  "joined_at": "2026-11-02T09:00:00Z",
+  "called_at": null,
+  "completed_at": null
+}
+```
+
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
 
 ```json
@@ -642,7 +664,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Effects on other endpoints:** `GET /api/student/schedule` and `GET /api/teacher/classes` return the effective room, times, `delay_minutes`, `is_cancelled`, `scheduled_room`, and `latest_broadcast`. Check-in returns `409` for a cancelled class. `GET /api/rooms/free` treats moved, delayed, and cancelled classes as busy in their new place and time.
 * **`WS /ws/user`:** personal channel for any signed-in user. Auth: `?token=<uuid>`, or if there is no query token, a first text frame `{"type": "auth", "token": "<uuid>"}` within 5 seconds. Closes with `4001` for a missing or unknown token.
 * **`WS /ws/session/{class_id}`:** class channel keyed by the canonical id. Same auth. A teacher must be assigned to the class and a student must match it, otherwise the socket closes with `4003`.
-* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), and `bonus.awarded` (see §13). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
+* **Envelope:** every server event is `{"type": "...", "class_id": "canonical id or null", "payload": {...}, "timestamp": "ISO-8601 UTC"}`. Events: `broadcast.created` (payload is a `BroadcastItem`), `broadcast.deleted` (payload `{id, class_session_id, reverted}`), `bonus.awarded` (see §13), and `queue.updated` / `queue.called` (see §15). A client can send `{"type": "ping"}` and gets `{"type": "pong"}` back. Non-JSON frames are ignored.
 * **Client behaviour:** the dashboard opens `/ws/user` only. It reconnects after a drop with backoff of 1, 2, 4, 8, then 15 seconds, and pings every 25 seconds. It stops retrying on `4001` or `4003`.
 
 ### 12. Class Materials, Resource Library & File Downloads
@@ -677,6 +699,22 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Activity totals:** `GET /api/student/activity-scores` (§13) fills `lab_total` from these final scores and adds it to `continuous_total`.
 * **Shared helper:** `record_milestone_grade` in `backend/lab_matrix.py` writes one cell and does not commit. Feature 09 (lab demo queue) calls it when a ticket is graded.
 
+### 15. Visiting Labs & Lab Demo Queue
+
+* **`GET /api/student/visiting-labs`** (student): labs of the student's subjects that run now (from 15 minutes before the start until the end) and belong to another group. **Response:** `[{class_id, subject, group, time, room, building_name, target_lat, target_lng, already_checked_in}]`. The student's own group's labs are excluded.
+* **`POST /api/student/visiting-checkin`** (student, body `{class_id, user_lat, user_lng}`): all-or-nothing GPS check-in. Inside `radius_meters` it writes an `AttendanceRecord` with `status: "Present"` and `is_makeup_visit: true`. Outside it returns `403` with `{detail, distance_meters, radius_meters}` and writes nothing. `403` also when the subject is not on the student's timetable, `409` when the lab is cancelled, not running, or is the student's own group's lab.
+* **Presence rule (`verify_student_present_in_session`):** joining needs `status: "Present"` and either a heartbeat within 120 seconds or a teacher override. Visiting records count only for that lab, and only when `allow_makeup_visit=True`. Home metrics pass `False`. Visitors re-check in every minute while the panel is open.
+* **`GET /api/queue/{class_id}`** (the teacher assigned to the lab, or a student who is in it or has checked in there): `{class_id, current_grading, waiting, recent_done, avg_minutes_per_student, my_ticket}`. Each ticket has `queue_position` (1-based rank among waiting tickets), `estimated_wait_minutes`, `deferred_count`, `is_mine`, `is_makeup_visit`, and `attachment_download_url`. Students see their own name, note, and file. Other students' tickets show only position and status.
+* **`POST /api/queue/{class_id}/join`** (student, `201`): body `{note (required, max 500), milestone_id?, attachment_file_id?}`. Needs the presence rule (`403`), a milestone of the same subject (`422`), an attachment the student uploaded (`403`), and no other active ticket (`409 "You are already in the queue"`). The ticket takes the next `position_order`. Returns the snapshot.
+* **`DELETE /api/queue/tickets/{ticket_id}`** (ticket owner): leaves the queue. Only a `waiting` ticket can be cancelled (`409` otherwise). A student can rejoin later in the same lab.
+* **`POST /api/teacher/queue/{class_id}/next`** (teacher assigned to the lab): optional body `{milestone_id?, status, raw_score?, submitted_week?, penalty_waived, manual_penalty?, feedback?}`. Completes the student being graded and, when a grade is sent, writes it through `record_milestone_grade` (`§14` rules, `422` above the maximum). Then it calls the earliest `waiting` ticket. Nothing skips a student automatically. A grade with nobody being graded is `409`.
+* **`POST /api/teacher/queue/tickets/{ticket_id}/defer`** (teacher): "Cannot go now". Sends a `waiting` or `grading` ticket to the back (`position_order` = highest so far + 1, `deferred_count` + 1). Explicit teacher action only.
+* **`POST /api/teacher/queue/tickets/{ticket_id}/complete`** (teacher): "Finish (no next)". Completes a ticket without calling the next student, optionally with a grade.
+* **Positions:** `position_order` is unique per lab and never renumbered. A race on join is retried once, then answered with `409`.
+* **Wait estimate:** the average of the last 20 grading durations (30 seconds to 45 minutes). It defaults to 5 minutes until there are two samples. The estimate is the remaining time on the current student plus the average for each ticket ahead.
+* **Attachments:** a ticket's file downloads for the student who uploaded it and for the teacher of that lab, through `/api/files/{id}/download-token`.
+* **Realtime:** `queue.updated` goes to the lab's session channel with `{grading_ticket_id, waiting_count}`. A student who was sent back also gets it on the user channel with `deferred_ticket_id`. `queue.called` goes to the called student's user channel with `{ticket_id, class_session_id, subject}`.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -698,6 +736,9 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Subject totals (`TeacherActivitySummary`):** Below the teacher's Teams panel. Pick a subject and a class type to see each student's semester total and breakdown, then **Export CSV**. Voided entries are not counted.
 * **Lab milestones (`LabMatrixGrid`, `LabGradeEditor`, `LabMilestoneEditor`):** Below the subject totals, one panel per subject and group the teacher teaches. The grid is a spreadsheet with a sticky student column, one column per milestone (due week and maximum shown), and a total. Each cell reads like `8/10 (-2 late)`, `10/10 (waived)`, or `Not graded`. Clicking a cell opens the grade editor: status, raw score, submitted week (prefilled with the current teaching week), a waiver checkbox, a manual penalty, and feedback. A live preview shows "2 weeks late -> -2 pts" before saving. **Configure milestones** adds, renames, reorders, and removes labs, and edits due weeks, penalty per week, and the cap. Saving reports how many automatic penalties were recalculated.
 * **Lab progress (`StudentLabProgress`):** On the student dashboard, under Subject Activity & Scores. One card per subject shows completed labs, a progress bar, the total in points, and a chip per milestone with its grade, late penalty or **waived** tag, and instructor feedback.
+* **Lab demo queue (`StudentLabQueuePanel`):** A dashboard card. It lists labs running now from the timetable and visiting labs of other groups (**Check in at this lab** for a visit). Joining needs a required note, and optionally a milestone and a screenshot or archive. Your position and estimated wait update live. A `queue.called` event shows a toast and a browser notification, "Your turn!". A `queue.updated` event that sends you back shows a toast too.
+* **Lab demo queue (`TeacherLabQueuePanel`):** Under the roster of a selected lab. The student being graded is at the top, with name, group, a visitor tag, note, and attachment. The grade form writes to the lab matrix. **Complete & call next** finishes the student and calls the next one. **Finish (no next)** finishes without calling. **Cannot go now → send to back** moves the student to the end of the queue. The waiting list shows files and sent-back counts.
+* **Roster visitor badge:** `Visitor` marks a student who checked in through a visiting lab from another group.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.

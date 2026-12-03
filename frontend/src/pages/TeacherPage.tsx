@@ -5,6 +5,7 @@ import TeacherBroadcastPanel from '../components/TeacherBroadcastPanel'
 import ClassDetailDrawer from '../components/ClassDetailDrawer'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import LabMatrixGrid from '../components/LabMatrixGrid'
+import TeacherLabQueuePanel from '../components/TeacherLabQueuePanel'
 import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -16,6 +17,7 @@ import { getTeacherClasses, overrideAttendance } from '../services/teacherServic
 import type { TeacherClass } from '../types/teacher'
 import { findCurrentClass } from '../utils/scheduleTime'
 import { matrixScopesFromClasses } from '../utils/labMatrix'
+import { isLabClassType } from '../utils/labQueue'
 import { uniqueSubjects } from '../utils/resources'
 
 interface Props {
@@ -213,6 +215,9 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
             onOverride={handleOverride}
             students={students}
           />
+          {isLabClassType(selected.class_type) && (
+            <TeacherLabQueuePanel classId={selected.id} group={selected.group} subject={selected.subject} />
+          )}
         </section>
       )}
 

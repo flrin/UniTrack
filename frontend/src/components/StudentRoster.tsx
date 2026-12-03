@@ -72,6 +72,19 @@ function StudentRoster({ students, classId, onOverride, onChanged }: Props) {
                   >
                     {student.status}
                   </span>
+                  {student.is_visitor && (
+                    <span
+                      className="badge"
+                      style={{
+                        marginLeft: 6,
+                        fontSize: 11,
+                        background: '#e0f2fe',
+                        color: '#0369a1',
+                      }}
+                    >
+                      Visitor
+                    </span>
+                  )}
                   {student.override && (
                     <span
                       className="badge"

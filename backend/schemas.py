@@ -363,6 +363,7 @@ class RosterStudentItem(BaseModel):
     last_seen_seconds_ago: Optional[int] = None
     session_bonus_points: float = 0.0  # points awarded in this session (non-voided)
     subject_activity_total: float = 0.0  # semester bonus points for this subject (non-voided)
+    is_visitor: bool = False  # checked in through a visiting lab (feature 09), from another group
 
 
 class TeacherOverridePayload(BaseModel):
@@ -582,3 +583,85 @@ class StudentLabProgressItem(BaseModel):
     total_score: float
     max_possible_score: float
     milestones: List[StudentLabMilestoneItem]
+
+
+# ---------------------------------------------------------------------------
+# Lab demo queue and visiting labs (feature 09)
+# ---------------------------------------------------------------------------
+
+
+class VisitingLabItem(BaseModel):
+    """A running lab of a subject the student takes, in another group, that they may visit to demo past milestones."""
+
+    class_id: str
+    subject: str
+    group: str
+    time: str
+    room: Optional[str] = None
+    building_name: str
+    target_lat: float
+    target_lng: float
+    already_checked_in: bool = False
+
+
+class VisitingCheckinResult(BaseModel):
+    status: str
+    distance_meters: float
+
+
+class QueueJoinPayload(BaseModel):
+    note: str = Field(..., max_length=500)
+    milestone_id: Optional[str] = None
+    attachment_file_id: Optional[str] = None
+
+    @field_validator("note")
+    @classmethod
+    def _strip_note(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A note is required when joining the queue")
+        return cleaned
+
+
+class QueueGradePayload(BaseModel):
+    """Optional grade written to the lab matrix when a queued student is finished. The student and session come from the ticket."""
+
+    milestone_id: Optional[str] = None  # defaults to the ticket's milestone
+    status: LabGradeStatus = "completed"
+    raw_score: Optional[float] = Field(None, ge=0, le=100, allow_inf_nan=False)
+    submitted_week: Optional[int] = Field(None, ge=1, le=30)
+    penalty_waived: bool = False
+    manual_penalty: Optional[float] = Field(None, ge=0, le=100, allow_inf_nan=False)
+    feedback: Optional[str] = Field(None, max_length=500)
+
+
+class QueueTicketItem(BaseModel):
+    id: str
+    class_session_id: str
+    status: str
+    is_mine: bool = False
+    is_makeup_visit: bool = False
+    # Student identity and the note are shown to the teacher and to the ticket's own student only.
+    student_id: Optional[str] = None
+    student_name: Optional[str] = None
+    student_group: Optional[str] = None
+    note: Optional[str] = None
+    milestone_id: Optional[str] = None
+    milestone_title: Optional[str] = None
+    attachment_file_id: Optional[str] = None
+    attachment_download_url: Optional[str] = None
+    queue_position: Optional[int] = None  # 1-based rank among waiting tickets
+    estimated_wait_minutes: Optional[int] = None
+    deferred_count: int = 0
+    joined_at: datetime
+    called_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+
+class LabQueueSnapshot(BaseModel):
+    class_id: str
+    current_grading: Optional[QueueTicketItem] = None
+    waiting: List[QueueTicketItem]
+    recent_done: List[QueueTicketItem]
+    avg_minutes_per_student: float
+    my_ticket: Optional[QueueTicketItem] = None

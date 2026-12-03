@@ -12,6 +12,7 @@ import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import ScheduleList from '../components/ScheduleList'
 import StudentActivityScores from '../components/StudentActivityScores'
 import StudentLabProgress from '../components/StudentLabProgress'
+import StudentLabQueuePanel from '../components/StudentLabQueuePanel'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
@@ -19,6 +20,7 @@ import { useNow } from '../hooks/useNow'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { getStudentBroadcasts, parseBroadcastItem } from '../services/broadcastService'
 import { parseBonusAwardedEvent } from '../services/bonusPointService'
+import { parseDeferredTicketId, parseQueueCalledEvent } from '../services/labQueueService'
 import { GeolocationError, type GeoPoint } from '../services/geolocationService'
 import { sendBrowserNotification } from '../services/notificationService'
 import { getStudentSchedule } from '../services/studentService'
@@ -27,6 +29,7 @@ import type { ScheduleItem, StudentConfig } from '../types/student'
 import { getActiveClasses, getRelevantClass } from '../utils/classTime'
 import { broadcastTitle } from '../utils/broadcasts'
 import { bonusToastMessage } from '../utils/bonusPoints'
+import { calledNotification, deferredToastMessage, isLabClassType } from '../utils/labQueue'
 import { uniqueSubjects } from '../utils/resources'
 import {
   buildBuildingPresets,
@@ -52,6 +55,7 @@ export default function DashboardPage({
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [detailsItem, setDetailsItem] = useState<ScheduleItem | null>(null)
   const [activityKey, setActivityKey] = useState(0)
+  const [queueKey, setQueueKey] = useState(0)
   const [overrideState, setOverrideState] = useState<LocationOverrideState>({
     mode: 'gps',
   })
@@ -63,6 +67,23 @@ export default function DashboardPage({
       const award = parseBonusAwardedEvent(event.payload)
       if (award) setToastMessage(bonusToastMessage(award))
       setActivityKey((prev) => prev + 1)
+      return
+    }
+    if (event.type === 'queue.called') {
+      // The student's own turn: a toast, a browser notification, and a fresh queue view.
+      const called = parseQueueCalledEvent(event.payload)
+      if (called) {
+        const alert = calledNotification(called)
+        setToastMessage(alert.title)
+        sendBrowserNotification(alert.title, { body: alert.body, tag: `queue-${called.ticketId}` })
+      }
+      setQueueKey((prev) => prev + 1)
+      return
+    }
+    if (event.type === 'queue.updated') {
+      // Only the student sent to the back gets this on the user socket; everyone else follows the lab socket.
+      if (parseDeferredTicketId(event.payload)) setToastMessage(deferredToastMessage())
+      setQueueKey((prev) => prev + 1)
       return
     }
     if (event.type === 'broadcast.deleted') {
@@ -164,6 +185,12 @@ export default function DashboardPage({
     [liveItems, now],
   )
 
+  // Labs running now from the student's own schedule. The queue panel adds visiting labs itself.
+  const activeHomeLabs = useMemo(
+    () => getActiveClasses(liveItems, now).filter((item) => isLabClassType(item.class_type)),
+    [liveItems, now],
+  )
+
   const relevantLastCheckIn = relevantClass
     ? (lastCheckIns[relevantClass.class_id] ?? null)
     : null
@@ -248,6 +275,10 @@ export default function DashboardPage({
             <p>{config.optionals.join(', ')}</p>
           </div>
         )}
+      </section>
+      <section className="dashboard-card">
+        <h2>Lab demo queue</h2>
+        <StudentLabQueuePanel homeLabs={activeHomeLabs} refreshKey={queueKey} />
       </section>
       <section className="dashboard-card">
         <h2>Subject activity &amp; scores</h2>
