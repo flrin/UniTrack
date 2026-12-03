@@ -843,3 +843,88 @@ class QAQuestionItem(BaseModel):
 class QAArchiveDay(BaseModel):
     session_date: str  # YYYY-MM-DD, the day the questions were asked
     questions: List[QAQuestionItem]
+
+
+ElectiveExamFormat = Literal["Written", "Oral", "Project", "Continuous", "Mixed"]
+
+
+class ElectiveReviewPayload(BaseModel):
+    subject: str = Field(..., min_length=1, max_length=200)
+    workload_rating: int = Field(..., ge=1, le=5)  # 1 light .. 5 heavy
+    project_heaviness: int = Field(..., ge=1, le=5)  # 1 none .. 5 major project
+    quality_rating: int = Field(..., ge=1, le=5)
+    exam_format: ElectiveExamFormat
+    would_recommend: bool
+    comment: Optional[str] = Field(None, max_length=800)
+    reviewer_year_code: Optional[str] = Field(None, max_length=10)  # e.g. "IE3", cohort context only
+
+    @field_validator("comment", "reviewer_year_code")
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class ElectiveReviewItem(BaseModel):
+    """The student's own review. Shown only to its author."""
+
+    id: str
+    subject: str
+    verification_badge: str
+    reviewer_year_code: Optional[str] = None
+    workload_rating: int
+    project_heaviness: int
+    quality_rating: int
+    exam_format: str
+    would_recommend: bool
+    comment: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PublicElectiveReviewItem(BaseModel):
+    """An anonymous review. There is no user id, name, or other identifier here, by design."""
+
+    verification_badge: str
+    reviewer_year_code: Optional[str] = None
+    workload_rating: int
+    project_heaviness: int
+    quality_rating: int
+    exam_format: str
+    would_recommend: bool
+    comment: Optional[str] = None
+    created_at: datetime
+
+
+class ElectiveCourseInsights(BaseModel):
+    subject: str
+    review_count: int
+    avg_workload: Optional[float] = None
+    avg_project_heaviness: Optional[float] = None
+    avg_quality: Optional[float] = None
+    recommend_percent: Optional[float] = None
+    common_exam_formats: List[str]
+    reviews: List[PublicElectiveReviewItem]  # the newest ten
+
+
+class ElectiveEligibilityItem(BaseModel):
+    subject: str
+    eligible: bool
+    badge: Optional[str] = None
+    present_count: int
+    required_count: int
+    my_review: Optional[ElectiveReviewItem] = None
+
+
+class ElectiveVerifyPayload(BaseModel):
+    student_id: str = Field(..., min_length=1, max_length=64)
+    subject: str = Field(..., min_length=1, max_length=200)
+    academic_year_label: Optional[str] = Field(None, max_length=20)
+
+
+class ElectiveVerifyResult(BaseModel):
+    student_id: str
+    subject: str
+    badge: str
+    academic_year_label: Optional[str] = None

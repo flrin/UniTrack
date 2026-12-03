@@ -65,6 +65,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `UPLOAD_DIR` | Folder for uploaded class materials. It is created on first use and is git-ignored (`backend/uploads/`). | `backend/uploads` |
 | `MAX_UPLOAD_MB` | Largest accepted upload in megabytes. Bigger files get `413`. | `15` |
 | `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links and the keyed digests for poll voters and Q&A upvotes. Set it in any shared deployment. Changing it makes the server forget who has voted on open polls and questions. Without it a random key is used, and links stop working after a restart. | none |
+| `ELECTIVE_REVIEW_MIN_ATTENDANCE` | Regular `Present` classes in an optional course that verify a student for a review. Visiting-lab check-ins do not count. At least 1. | 3 |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -266,6 +267,22 @@ Do not invent fields. Use these exact structures for database rows and frontend 
 There is **no author column**. The table has no reference to `users`.
 
 **QAUpvoteDigest (one row per upvote, unique on `question_id` + `voter_digest`):** `{id, question_id, voter_digest}`. `voter_digest` is the HMAC-SHA256 of `qa:{question_id}:{user_id}` with the signing key. Teachers and students never receive it.
+
+**CompletedElective (verified completion of an optional course, feature 12; unique on `user_id` + `subject`)**
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "subject": "Programare web", // canonical optional-course name
+  "verification_method": "attendance", // "attendance" | "teacher"
+  "verified_by_teacher_id": null,
+  "academic_year_label": "2026-2027",
+  "verified_at": "2026-12-03T09:00:00Z"
+}
+```
+
+**ElectiveReview (one per verified student per course, unique on `user_id` + `subject`):** `{id, user_id, subject, verification_badge, reviewer_year_code, workload_rating, project_heaviness, quality_rating, exam_format, would_recommend, comment, created_at, updated_at}`. `user_id` is for ownership and uniqueness only. It never appears in a public response. Ratings are 1 to 5. `exam_format` is one of Written, Oral, Project, Continuous, Mixed.
 
 **TeamsChannel (MS Teams join code, one row per teacher, subject and scope)**
 
@@ -785,6 +802,15 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Anonymity and its limit:** no response or realtime payload contains an author. The server holds the signing key and the database, so it can link a digest to a student, as it can for any login. "Anonymous" here means "never shown".
 * **Realtime:** `qa.created`, `qa.upvoted` (`{question_id, upvote_count}`), and `qa.updated` go to the class session channel. Payloads carry the anonymous fields only, never `has_upvoted`. Clients reload the wall on each event.
 
+### 18. Elective Reviews & Peer Insights
+
+* **Unlock paths (`resolve_elective_verification`):** a student may review an optional course only after it is verified. Three ways: a teacher verifies them (`POST /api/teacher/electives/verify`), a teacher-recorded completion already exists, or they have at least `ELECTIVE_REVIEW_MIN_ATTENDANCE` (default 3) regular `Present` records in that course on their list. The automatic verification is saved the first time it is earned.
+* **`GET /api/electives/reviews`** (public, no login; `?subject=` optional): one entry per optional course with `review_count`, `avg_workload`, `avg_project_heaviness`, `avg_quality`, `recommend_percent`, `common_exam_formats`, and `reviews` (the newest ten, anonymous). No field identifies a user.
+* **`GET /api/student/electives/eligible`** (student): one item per course the student lists or has completed, with `eligible`, `badge`, `present_count`, `required_count`, and `my_review`. `my_review` is the student's own review only.
+* **`POST /api/student/electives/reviews`** (student, `200`): body `{subject, workload_rating, project_heaviness, quality_rating}` (each 1 to 5), `exam_format` (Written, Oral, Project, Continuous, or Mixed), `would_recommend`, and optional `comment` (max 800) and `reviewer_year_code` (max 10). It creates the one review or edits it. `404` when the subject is not an optional course, `403` until the course is verified.
+* **`POST /api/teacher/electives/verify`** (teacher, `200`): body `{student_id, subject, academic_year_label?}`. The teacher must teach that optional course (`403` otherwise). The verification is saved as `teacher`, and it updates the badge on any existing review of that course.
+* **Anonymity:** public responses are built from aggregates and review fields only. `user_id` stays in the database for ownership and uniqueness.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -813,6 +839,9 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Live poll or quiz (`StudentPollPanel`):** A dashboard card for the class running now. It shows the open poll or quiz with a countdown and a **Submit answer** button. A `poll.opened` event shows a toast and a browser notification, "Poll is open" or "Pop quiz is open". Once a quiz closes, the card shows the score with a Correct or Not quite tag, and the histogram when results are visible.
 * **Anonymous Q&A (`QAWallPanel`, student):** A dashboard card for the class running now. The composer always shows "100% Anonymous. Your name is never saved or shown to peers or instructors." It is disabled with a "Check in to class to ask or upvote" note unless the class shows Present. The ▲ pills are upvotes and highlight once you have voted. **Past questions** opens the subject archive, grouped by day.
 * **Anonymous Q&A (`QAWallPanel`, teacher):** Under the poll panel of the selected class. Each question has **Mark answered**, **Pin**, **Write reply**, and **Hide / Remove**. **Show hidden questions** reveals moderated items. No author is shown, and there is no bonus-point control.
+* **Elective reviews in the config form (`StudentConfigForm`, `ElectiveInsight`):** under each optional course, a one-line summary loads before login, for example `★ 4.4/5 · Workload 3/5 · Project 4.5/5 · Project exam · 50% recommend (2 reviews)`. **Read reviews** shows the newest anonymous reviews with their badges, **Attendance-Verified** or **Teacher-Verified**.
+* **Elective reviews (`ElectiveReviewsPanel`):** a dashboard card. Each listed course shows its badge, or its progress ("1/3 regular classes attended…") while it is locked. A verified course has **Write review** or **Edit review**, with 1 to 5 rating pills, the exam format, a recommend box, and an optional comment up to 800 characters.
+* **Verify completed elective (`ElectiveVerifyPanel`):** a teacher of an optional course sees it under the selected class. Pick a student from the roster and verify them, which unlocks their review at once.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.

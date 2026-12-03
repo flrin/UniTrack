@@ -9,6 +9,9 @@ import {
   STUDENT_CONFIG_ENDPOINT,
 } from '../services/studentService'
 import type { StudentConfig } from '../types/student'
+import type { ElectiveInsight as ElectiveInsightData } from '../types/electiveReview'
+import { getElectiveInsights } from '../services/electiveReviewService'
+import ElectiveInsight from './ElectiveInsight'
 
 type OptionalsLoadState = {
   key: string
@@ -39,6 +42,21 @@ export default function StudentConfigForm({
   })
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
+  // Anonymous elective insights are public, so they load before the student signs in. A failure only hides them.
+  const [insights, setInsights] = useState<Record<string, ElectiveInsightData>>({})
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getElectiveInsights({ signal: controller.signal })
+      .then((items) => {
+        if (controller.signal.aborted) return
+        setInsights(Object.fromEntries(items.map((item) => [item.subject, item])))
+      })
+      .catch(() => {
+        // The insight strip is optional help; the course list still works without it.
+      })
+    return () => controller.abort()
+  }, [])
 
   const groupQuery = isValidBaseGroup(baseGroup)
     ? semiGroup === '1' || semiGroup === '2'
@@ -217,14 +235,17 @@ export default function StudentConfigForm({
             ) : (
               <div className="course-list">
                 {availableOptionals.map((course) => (
-                  <label className="checkbox-row" key={course}>
-                    <input
-                      checked={optionals.includes(course)}
-                      onChange={() => toggleOptional(course)}
-                      type="checkbox"
-                    />
-                    <span>{course}</span>
-                  </label>
+                  <div className="course-option" key={course}>
+                    <label className="checkbox-row">
+                      <input
+                        checked={optionals.includes(course)}
+                        onChange={() => toggleOptional(course)}
+                        type="checkbox"
+                      />
+                      <span>{course}</span>
+                    </label>
+                    <ElectiveInsight insight={insights[course]} />
+                  </div>
                 ))}
               </div>
             )}
