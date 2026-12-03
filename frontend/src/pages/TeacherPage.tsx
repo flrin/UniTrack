@@ -4,6 +4,7 @@ import StudentRoster from '../components/StudentRoster'
 import TeacherBroadcastPanel from '../components/TeacherBroadcastPanel'
 import ClassDetailDrawer from '../components/ClassDetailDrawer'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
+import LabMatrixGrid from '../components/LabMatrixGrid'
 import TeacherActivitySummary from '../components/TeacherActivitySummary'
 import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
@@ -14,6 +15,7 @@ import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClie
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
 import type { TeacherClass } from '../types/teacher'
 import { findCurrentClass } from '../utils/scheduleTime'
+import { matrixScopesFromClasses } from '../utils/labMatrix'
 import { uniqueSubjects } from '../utils/resources'
 
 interface Props {
@@ -228,6 +230,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
         />
       )}
       <TeacherActivitySummary refreshKey={activityKey} subjects={uniqueSubjects(classes)} />
+      <LabMatrixGrid onChanged={handleActivityChanged} refreshKey={activityKey} scopes={matrixScopesFromClasses(classes)} />
       <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />
       <FreeClassroomFinder />
       <FacultyNewsFeed />

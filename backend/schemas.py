@@ -465,3 +465,120 @@ class SubjectActivitySummary(BaseModel):
     lab_total: float = 0.0  # filled by feature 08
     continuous_total: float
     entries: List[BonusPointLogItem]
+
+
+# ---------------------------------------------------------------------------
+# Lab milestone matrix (feature 08)
+# ---------------------------------------------------------------------------
+
+LabGradeStatus = Literal["not_submitted", "in_progress", "completed", "excused"]
+
+
+class LabMilestoneItem(BaseModel):
+    id: str
+    subject: str
+    group_scope: str
+    order_index: int
+    title: str
+    max_points: float
+    due_week: Optional[int] = None
+    penalty_per_week: float
+    max_penalty: Optional[float] = None
+
+
+class LabMilestoneInput(BaseModel):
+    """One milestone in a bulk update. A missing `id` adds a new milestone."""
+    id: Optional[str] = None
+    title: str = Field(..., min_length=1, max_length=80)
+    max_points: float = Field(10.0, gt=0, le=100, allow_inf_nan=False)
+    due_week: Optional[int] = Field(None, ge=1, le=30)
+    penalty_per_week: float = Field(1.0, ge=0, le=20, allow_inf_nan=False)
+    max_penalty: Optional[float] = Field(None, ge=0, le=100, allow_inf_nan=False)
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be blank")
+        return cleaned
+
+
+class LabMilestonesPayload(BaseModel):
+    subject: str = Field(..., min_length=1, max_length=120)
+    group_scope: str = Field(..., min_length=1, max_length=40)
+    milestones: List[LabMilestoneInput] = Field(..., min_length=1, max_length=20)
+
+
+class LabMilestonesUpdateResult(BaseModel):
+    milestones: List[LabMilestoneItem]
+    recalculated: int
+    skipped_manual: int
+    skipped_waived: int
+
+
+class LabCheckpointGradeItem(BaseModel):
+    id: str
+    milestone_id: str
+    student_id: str
+    status: str
+    raw_score: Optional[float] = None
+    submitted_week: Optional[int] = None
+    due_week: Optional[int] = None
+    weeks_late: int
+    penalty_applied: float
+    penalty_waived: bool
+    penalty_source: str
+    manual_penalty: Optional[float] = None
+    final_score: Optional[float] = None
+    feedback: Optional[str] = None
+    graded_by_teacher_id: Optional[str] = None
+    updated_at: datetime
+
+
+class LabGradePayload(BaseModel):
+    milestone_id: str
+    student_id: str
+    class_session_id: Optional[str] = None
+    status: LabGradeStatus = "completed"
+    raw_score: Optional[float] = Field(None, ge=0, le=100, allow_inf_nan=False)
+    submitted_week: Optional[int] = Field(None, ge=1, le=30)
+    penalty_waived: bool = False
+    manual_penalty: Optional[float] = Field(None, ge=0, le=100, allow_inf_nan=False)
+    feedback: Optional[str] = Field(None, max_length=500)
+
+
+class LabGradeResult(BaseModel):
+    grade: LabCheckpointGradeItem
+    total_score: float
+
+
+class LabMatrixRow(BaseModel):
+    student_id: str
+    student_name: str
+    group: str
+    total_score: float
+    max_possible_score: float
+    grades_by_milestone: Dict[str, LabCheckpointGradeItem]
+
+
+class LabMatrixResponse(BaseModel):
+    subject: str
+    group_scope: str
+    current_teaching_week: Optional[int] = None
+    milestones: List[LabMilestoneItem]
+    rows: List[LabMatrixRow]
+
+
+class StudentLabMilestoneItem(BaseModel):
+    milestone: LabMilestoneItem
+    grade: Optional[LabCheckpointGradeItem] = None
+
+
+class StudentLabProgressItem(BaseModel):
+    subject: str
+    completed_count: int
+    milestone_count: int
+    total_score: float
+    max_possible_score: float
+    milestones: List[StudentLabMilestoneItem]

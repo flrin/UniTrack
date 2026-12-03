@@ -20,6 +20,13 @@ from sqlalchemy.orm import Session
 from commute import build_commute_legs
 from database import Base, SessionLocal, engine, get_db
 from bonus_points import normalize_class_type, rollup_by_subject, round_points, subject_key, unique_subjects
+from lab_matrix import (
+    ensure_default_milestones,
+    list_milestones,
+    matrix_total,
+    recalculate_milestone,
+    record_milestone_grade,
+)
 from models import (
     AttendanceRecord,
     BonusPointEntry,
@@ -27,6 +34,8 @@ from models import (
     ClassSession,
     CourseResource,
     FacultyAnnouncement,
+    LabCheckpointGrade,
+    LabMilestoneDefinition,
     SessionBroadcast,
     StoredFile,
     TeamsChannel,
@@ -73,6 +82,16 @@ from schemas import (
     BonusPointLogItem,
     BonusPointResult,
     BonusPointSummaryItem,
+    LabCheckpointGradeItem,
+    LabGradePayload,
+    LabGradeResult,
+    LabMatrixResponse,
+    LabMatrixRow,
+    LabMilestoneItem,
+    LabMilestonesPayload,
+    LabMilestonesUpdateResult,
+    StudentLabMilestoneItem,
+    StudentLabProgressItem,
     ResourceType,
     StoredFileItem,
     SubjectActivitySummary,
@@ -90,6 +109,7 @@ from schemas import (
 from news_scraper import NewsSourceError, refresh_faculty_news
 from scraper import (
     ensure_year_code_loaded,
+    get_semester_weeks,
     get_teaching_week_for_date,
     refresh_schedule,
     seed_database,
@@ -2070,7 +2090,15 @@ def _student_enrolled_subjects(db: Session, student: User) -> List[str]:
         .distinct()
         .all()
     ]
-    return unique_subjects(schedule_subjects + list(student.optionals or []) + point_subjects)
+    lab_subjects = [
+        row[0]
+        for row in db.query(LabMilestoneDefinition.subject)
+        .join(LabCheckpointGrade, LabCheckpointGrade.milestone_id == LabMilestoneDefinition.id)
+        .filter(LabCheckpointGrade.student_id == student.id)
+        .distinct()
+        .all()
+    ]
+    return unique_subjects(schedule_subjects + list(student.optionals or []) + point_subjects + lab_subjects)
 
 
 @app.post("/api/teacher/bonus-points", response_model=BonusPointResult, status_code=201)
@@ -2243,24 +2271,359 @@ def get_student_activity_scores(
     for entry in entries:
         ids_by_subject[subject_key(entry.subject)].append(entry.id)
     totals = rollup_by_subject((e.subject, e.class_type, e.points) for e in entries)
+    lab_totals = _student_lab_totals(db, student)
 
     summaries: List[SubjectActivitySummary] = []
     for subject in _student_enrolled_subjects(db, student):
         key = subject_key(subject)
         subject_totals = totals.get(key)
         bonus_total = subject_totals.total if subject_totals else 0.0
+        lab_total = lab_totals.get(key, 0.0)
         summaries.append(
             SubjectActivitySummary(
                 subject=subject,
                 bonus_total=bonus_total,
                 breakdown_by_type=subject_totals.breakdown if subject_totals else {},
                 quiz_total=0.0,
-                lab_total=0.0,
-                continuous_total=round_points(bonus_total),
+                lab_total=lab_total,
+                continuous_total=round_points(bonus_total + lab_total),
                 entries=[items_by_id[entry_id] for entry_id in ids_by_subject.get(key, [])],
             )
         )
     return summaries
+
+
+# ---------------------------------------------------------------------------
+# Lab milestone matrix (feature 08)
+# ---------------------------------------------------------------------------
+
+def _teacher_teaches_subject(db: Session, teacher: User, subject: str) -> bool:
+    candidates = db.query(ClassSession).filter(func.lower(ClassSession.subject) == subject_key(subject)).all()
+    return any(_is_teacher_assigned_to_class(teacher, s) for s in candidates)
+
+
+def _current_teaching_week() -> Optional[int]:
+    return get_teaching_week_for_date(to_campus_time(datetime.now(timezone.utc)).date())
+
+
+def _lab_milestone_item(milestone: LabMilestoneDefinition) -> LabMilestoneItem:
+    return LabMilestoneItem(
+        id=milestone.id,
+        subject=milestone.subject,
+        group_scope=milestone.group_scope,
+        order_index=milestone.order_index,
+        title=milestone.title,
+        max_points=milestone.max_points,
+        due_week=milestone.due_week,
+        penalty_per_week=milestone.penalty_per_week,
+        max_penalty=milestone.max_penalty,
+    )
+
+
+def _lab_grade_item(grade: LabCheckpointGrade, due_week: Optional[int]) -> LabCheckpointGradeItem:
+    return LabCheckpointGradeItem(
+        id=grade.id,
+        milestone_id=grade.milestone_id,
+        student_id=grade.student_id,
+        status=grade.status,
+        raw_score=grade.raw_score,
+        submitted_week=grade.submitted_week,
+        due_week=due_week,
+        weeks_late=grade.weeks_late or 0,
+        penalty_applied=grade.penalty_applied or 0.0,
+        penalty_waived=bool(grade.penalty_waived),
+        penalty_source=grade.penalty_source,
+        manual_penalty=grade.manual_penalty,
+        final_score=grade.final_score,
+        feedback=grade.feedback,
+        graded_by_teacher_id=grade.graded_by_teacher_id,
+        updated_at=ensure_utc(grade.updated_at),
+    )
+
+
+def _student_lab_totals(db: Session, student: User) -> Dict[str, float]:
+    """Lab points per subject (keyed by subject_key): the sum of the student's final scores in that subject."""
+    grades = db.query(LabCheckpointGrade).filter(LabCheckpointGrade.student_id == student.id).all()
+    if not grades:
+        return {}
+    milestone_ids = list({g.milestone_id for g in grades})
+    milestones = {
+        m.id: m
+        for m in db.query(LabMilestoneDefinition).filter(LabMilestoneDefinition.id.in_(milestone_ids)).all()
+    }
+    per_subject: Dict[str, List[LabCheckpointGrade]] = defaultdict(list)
+    for grade in grades:
+        milestone = milestones.get(grade.milestone_id)
+        if milestone is not None:
+            per_subject[subject_key(milestone.subject)].append(grade)
+    return {key: matrix_total(items) for key, items in per_subject.items()}
+
+
+def _matrix_total_for_student(db: Session, subject: str, group_scope: str, student_id: str) -> float:
+    milestone_ids = [m.id for m in list_milestones(db, subject, group_scope)]
+    if not milestone_ids:
+        return 0.0
+    grades = (
+        db.query(LabCheckpointGrade)
+        .filter(
+            LabCheckpointGrade.student_id == student_id,
+            LabCheckpointGrade.milestone_id.in_(milestone_ids),
+        )
+        .all()
+    )
+    return matrix_total(grades)
+
+
+@app.get("/api/teacher/lab-matrix", response_model=LabMatrixResponse)
+def get_lab_matrix(
+    subject: str = Query(..., min_length=1, max_length=120),
+    group: str = Query(..., min_length=1, max_length=40),
+    auto_init: bool = Query(True),
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """The matrix for one subject and group scope. Creates Lab 1..7 on first fetch unless auto_init=false."""
+    subject_name = subject.strip()
+    group_scope = group.strip()
+    if not subject_name or not group_scope:
+        raise HTTPException(status_code=422, detail="subject and group are required")
+    if not _teacher_teaches_subject(db, teacher, subject_name):
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+
+    milestones = list_milestones(db, subject_name, group_scope)
+    if not milestones and auto_init:
+        milestones = ensure_default_milestones(db, teacher.id, subject_name, group_scope, get_semester_weeks())
+        db.commit()
+
+    due_by_id = {m.id: m.due_week for m in milestones}
+    grades = (
+        db.query(LabCheckpointGrade).filter(LabCheckpointGrade.milestone_id.in_(list(due_by_id))).all()
+        if due_by_id
+        else []
+    )
+    cells_by_student: Dict[str, Dict[str, LabCheckpointGrade]] = defaultdict(dict)
+    for grade in grades:
+        cells_by_student[grade.student_id][grade.milestone_id] = grade
+
+    max_possible = round(sum(m.max_points for m in milestones), 2)
+    students = [
+        s
+        for s in db.query(User).filter(User.role == "student").all()
+        if _is_student_in_group(s.group or "", group_scope) or s.id in cells_by_student
+    ]
+    students.sort(key=lambda s: (s.name or "", s.id))
+
+    rows = [
+        LabMatrixRow(
+            student_id=student.id,
+            student_name=student.name or "",
+            group=student.group or "",
+            total_score=matrix_total(list(cells_by_student.get(student.id, {}).values())),
+            max_possible_score=max_possible,
+            grades_by_milestone={
+                milestone_id: _lab_grade_item(grade, due_by_id.get(milestone_id))
+                for milestone_id, grade in cells_by_student.get(student.id, {}).items()
+            },
+        )
+        for student in students
+    ]
+    return LabMatrixResponse(
+        subject=subject_name,
+        group_scope=group_scope,
+        current_teaching_week=_current_teaching_week(),
+        milestones=[_lab_milestone_item(m) for m in milestones],
+        rows=rows,
+    )
+
+
+@app.put("/api/teacher/lab-matrix/milestones", response_model=LabMilestonesUpdateResult)
+def update_lab_milestones(
+    payload: LabMilestonesPayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Adds, renames, reorders, or removes milestones. A changed due week or penalty recalculates auto penalties.
+
+    Milestones left out of the payload are removed, but only when they have no grades (409 otherwise).
+    """
+    subject_name = payload.subject.strip()
+    group_scope = payload.group_scope.strip()
+    if not _teacher_teaches_subject(db, teacher, subject_name):
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+
+    existing = {m.id: m for m in list_milestones(db, subject_name, group_scope)}
+    requested_ids = [item.id for item in payload.milestones if item.id]
+    if len(set(requested_ids)) != len(requested_ids):
+        raise HTTPException(status_code=422, detail="Each milestone id may appear only once")
+    unknown = [mid for mid in requested_ids if mid not in existing]
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"Unknown milestone '{unknown[0]}'")
+
+    # Validate everything before the first write, so a rejected request changes nothing.
+    removed = [m for mid, m in existing.items() if mid not in set(requested_ids)]
+    for milestone in removed:
+        if db.query(LabCheckpointGrade.id).filter(LabCheckpointGrade.milestone_id == milestone.id).first():
+            raise HTTPException(
+                status_code=409,
+                detail=f"'{milestone.title}' has grades. Clear them before removing it.",
+            )
+    for item in payload.milestones:
+        if not item.id:
+            continue
+        highest = (
+            db.query(func.max(LabCheckpointGrade.raw_score))
+            .filter(LabCheckpointGrade.milestone_id == item.id)
+            .scalar()
+        )
+        if highest is not None and highest > item.max_points:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Existing scores in '{existing[item.id].title}' are above the new maximum of {item.max_points}",
+            )
+
+    recalculated = skipped_manual = skipped_waived = 0
+    for index, item in enumerate(payload.milestones, start=1):
+        if item.id:
+            milestone = existing[item.id]
+            penalty_changed = (
+                milestone.due_week != item.due_week
+                or milestone.penalty_per_week != item.penalty_per_week
+                or milestone.max_penalty != item.max_penalty
+            )
+        else:
+            milestone = LabMilestoneDefinition(
+                id=str(uuid.uuid4()),
+                teacher_id=teacher.id,
+                subject=subject_name,
+                group_scope=group_scope,
+            )
+            db.add(milestone)
+            penalty_changed = False
+        milestone.order_index = index
+        milestone.title = item.title
+        milestone.max_points = item.max_points
+        milestone.due_week = item.due_week
+        milestone.penalty_per_week = item.penalty_per_week
+        milestone.max_penalty = item.max_penalty
+        db.flush()
+        if penalty_changed:
+            counts = recalculate_milestone(db, milestone)
+            recalculated += counts[0]
+            skipped_manual += counts[1]
+            skipped_waived += counts[2]
+
+    for milestone in removed:
+        db.delete(milestone)
+    db.commit()
+    return LabMilestonesUpdateResult(
+        milestones=[_lab_milestone_item(m) for m in list_milestones(db, subject_name, group_scope)],
+        recalculated=recalculated,
+        skipped_manual=skipped_manual,
+        skipped_waived=skipped_waived,
+    )
+
+
+@app.put("/api/teacher/lab-matrix/grade", response_model=LabGradeResult)
+def put_lab_grade(
+    payload: LabGradePayload,
+    db: Session = Depends(get_db),
+    teacher: User = Depends(get_current_teacher),
+):
+    """Records one cell. Any teacher of the subject may grade, including a student from another group."""
+    milestone = db.get(LabMilestoneDefinition, payload.milestone_id)
+    if milestone is None:
+        raise HTTPException(status_code=404, detail=f"Milestone '{payload.milestone_id}' not found")
+    if not _teacher_teaches_subject(db, teacher, milestone.subject):
+        raise HTTPException(status_code=403, detail="You do not teach this subject")
+    student: Optional[User] = db.get(User, payload.student_id)
+    if student is None or student.role != "student":
+        raise HTTPException(status_code=404, detail=f"Student '{payload.student_id}' not found")
+    if payload.raw_score is not None and payload.raw_score > milestone.max_points:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Raw score cannot exceed the milestone maximum of {milestone.max_points}",
+        )
+
+    class_session_id: Optional[str] = None
+    if payload.class_session_id:
+        session: Optional[ClassSession] = db.get(ClassSession, payload.class_session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"ClassSession '{payload.class_session_id}' not found")
+        class_session_id = canonical_session_id(db, session)
+
+    submitted_week = payload.submitted_week
+    if submitted_week is None and payload.raw_score is not None:
+        submitted_week = _current_teaching_week()
+
+    feedback = payload.feedback.strip() if payload.feedback else None
+    grade = record_milestone_grade(
+        db,
+        milestone,
+        student.id,
+        graded_by_teacher_id=teacher.id,
+        status=payload.status,
+        raw_score=payload.raw_score,
+        submitted_week=submitted_week,
+        penalty_waived=payload.penalty_waived,
+        manual_penalty=payload.manual_penalty,
+        feedback=feedback or None,
+        class_session_id=class_session_id,
+    )
+    db.commit()
+    db.refresh(grade)
+    return LabGradeResult(
+        grade=_lab_grade_item(grade, milestone.due_week),
+        total_score=_matrix_total_for_student(db, milestone.subject, milestone.group_scope, student.id),
+    )
+
+
+@app.get("/api/student/lab-progress", response_model=List[StudentLabProgressItem])
+def get_student_lab_progress(
+    student: User = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """The student's milestones and grades, by subject. Includes matrices where the student was graded in another group."""
+    grades = db.query(LabCheckpointGrade).filter(LabCheckpointGrade.student_id == student.id).all()
+    grade_by_milestone = {g.milestone_id: g for g in grades}
+    milestones = (
+        db.query(LabMilestoneDefinition)
+        .order_by(LabMilestoneDefinition.subject, LabMilestoneDefinition.order_index)
+        .all()
+    )
+    relevant = [
+        m
+        for m in milestones
+        if m.id in grade_by_milestone or _is_student_in_group(student.group or "", m.group_scope)
+    ]
+
+    names: Dict[str, str] = {}
+    by_subject: Dict[str, List[LabMilestoneDefinition]] = defaultdict(list)
+    for milestone in relevant:
+        key = subject_key(milestone.subject)
+        names.setdefault(key, milestone.subject.strip())
+        by_subject[key].append(milestone)
+
+    items: List[StudentLabProgressItem] = []
+    for key in sorted(by_subject, key=lambda k: names[k].casefold()):
+        subject_milestones = by_subject[key]
+        cells = [grade_by_milestone.get(m.id) for m in subject_milestones]
+        items.append(
+            StudentLabProgressItem(
+                subject=names[key],
+                completed_count=sum(1 for g in cells if g is not None and g.status == "completed"),
+                milestone_count=len(subject_milestones),
+                total_score=matrix_total([g for g in cells if g is not None]),
+                max_possible_score=round(sum(m.max_points for m in subject_milestones), 2),
+                milestones=[
+                    StudentLabMilestoneItem(
+                        milestone=_lab_milestone_item(m),
+                        grade=_lab_grade_item(g, m.due_week) if g is not None else None,
+                    )
+                    for m, g in zip(subject_milestones, cells)
+                ],
+            )
+        )
+    return items
 
 
 # WebSockets. Auth: ?token=<uuid>, or a first frame {"type": "auth", "token": "<uuid>"} within 5 seconds.

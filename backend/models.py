@@ -253,3 +253,49 @@ class BonusPointEntry(Base):
     source_type = Column(String, nullable=False, default="manual")
     is_voided = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class LabMilestoneDefinition(Base):
+    """One column of a teacher's lab matrix for a subject and group scope (e.g. "Lab 3" for "933/1")."""
+
+    __tablename__ = "lab_milestone_definitions"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    teacher_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    subject = Column(String, nullable=False, index=True)
+    group_scope = Column(String, nullable=False, index=True)  # "933/1", "933", or a year code such as "IE3"
+    order_index = Column(Integer, nullable=False)
+    title = Column(String, nullable=False)
+    max_points = Column(Float, nullable=False, default=10.0)
+    due_week = Column(Integer, nullable=True)  # 1-based teaching week
+    penalty_per_week = Column(Float, nullable=False, default=1.0)
+    max_penalty = Column(Float, nullable=True)
+
+
+class LabCheckpointGrade(Base):
+    """One cell of the matrix: a student's result on one milestone. Penalty fields follow lab_matrix.py."""
+
+    __tablename__ = "lab_checkpoint_grades"
+    __table_args__ = (UniqueConstraint("milestone_id", "student_id", name="uq_lab_grade_milestone_student"),)
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    milestone_id = Column(
+        String,
+        ForeignKey("lab_milestone_definitions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    graded_by_teacher_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    class_session_id = Column(String, ForeignKey("class_sessions.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String, nullable=False, default="not_submitted")
+    raw_score = Column(Float, nullable=True)
+    submitted_week = Column(Integer, nullable=True)
+    weeks_late = Column(Integer, nullable=False, default=0)
+    penalty_applied = Column(Float, nullable=False, default=0.0)
+    penalty_waived = Column(Boolean, nullable=False, default=False)
+    manual_penalty = Column(Float, nullable=True)
+    penalty_source = Column(String, nullable=False, default="auto")  # auto | manual | waived
+    final_score = Column(Float, nullable=True)
+    feedback = Column(String, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

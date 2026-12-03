@@ -11,6 +11,7 @@ import NotificationPermissionBar from '../components/NotificationPermissionBar'
 import ResourceLibraryPanel from '../components/ResourceLibraryPanel'
 import ScheduleList from '../components/ScheduleList'
 import StudentActivityScores from '../components/StudentActivityScores'
+import StudentLabProgress from '../components/StudentLabProgress'
 import ToastBanner from '../components/ToastBanner'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
@@ -252,6 +253,7 @@ export default function DashboardPage({
         <h2>Subject activity &amp; scores</h2>
         <p className="intro">Bonus points from in-class activity, counted per subject.</p>
         <StudentActivityScores refreshKey={activityKey} />
+        <StudentLabProgress refreshKey={activityKey} />
       </section>
       <NotificationPermissionBar />
       <CommuteAlertCard />
