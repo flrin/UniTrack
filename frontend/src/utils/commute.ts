@@ -52,6 +52,11 @@ export function campusDateKey(iso: string): string {
   return dayFormatter.format(new Date(iso))
 }
 
+/** "2026-11-10" for `now` (default: the current moment), in campus time. */
+export function campusTodayKey(now: Date = new Date()): string {
+  return dayFormatter.format(now)
+}
+
 export function formatRoute(leg: CommuteLeg): string {
   return `${leg.from_building} → ${leg.to_building}`
 }

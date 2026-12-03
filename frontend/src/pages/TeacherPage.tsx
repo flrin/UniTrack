@@ -25,6 +25,7 @@ import { findCurrentClass } from '../utils/scheduleTime'
 import { matrixScopesFromClasses } from '../utils/labMatrix'
 import { isLabClassType } from '../utils/labQueue'
 import { uniqueSubjects } from '../utils/resources'
+import { todayTeacherClasses } from '../utils/teacherSchedule'
 
 interface Props {
   onLogout: () => void
@@ -45,6 +46,8 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
   const [fetchTrigger, setFetchTrigger] = useState<number>(0)
   const [materialsOpen, setMaterialsOpen] = useState<boolean>(false)
   const [activityKey, setActivityKey] = useState<number>(0)
+  // Bumped on connect so child panels mount again and read the new token.
+  const [authVersion, setAuthVersion] = useState<number>(0)
 
   useEffect(() => {
     let active = true
@@ -56,11 +59,12 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
         const loadedClasses = await getTeacherClasses()
         if (!active) return
         setClasses(loadedClasses)
-        if (loadedClasses.length > 0) {
+        const loadedToday = todayTeacherClasses(loadedClasses)
+        if (loadedToday.length > 0) {
           setSelectedId((prev) =>
-            prev && loadedClasses.some((c) => c.id === prev)
+            prev && loadedToday.some((c) => c.id === prev)
               ? prev
-              : findInitialClassId(loadedClasses),
+              : findInitialClassId(loadedToday),
           )
         }
       } catch (err) {
@@ -80,7 +84,8 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
     }
   }, [fetchTrigger])
 
-  const selected = classes.find((item) => item.id === selectedId)
+  const todayClasses = todayTeacherClasses(classes)
+  const selected = todayClasses.find((item) => item.id === selectedId)
   const students = useRosterPolling(selected ? selected.id : null)
 
   const handleOverride = async (studentId: string) => {
@@ -109,6 +114,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
     if (!trimmed) return
     saveAuthToken(trimmed)
     setTokenInput(trimmed)
+    setAuthVersion((prev) => prev + 1)
     setFetchTrigger((prev) => prev + 1)
   }
 
@@ -122,7 +128,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
       : selected ? `Group ${selected.group}` : ''
 
   return (
-    <main className="dashboard-page">
+    <main className="dashboard-page" key={authVersion}>
       <header className="dashboard-header">
         <div>
           <div className="eyebrow">UniTrack</div>
@@ -197,11 +203,11 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
             {error}
           </p>
         )}
-        {!isLoading && !error && classes.length === 0 && (
+        {!isLoading && !error && todayClasses.length === 0 && (
           <p className="intro">No classes scheduled for today.</p>
         )}
-        {!isLoading && !error && classes.length > 0 && (
-          <ClassSelector classes={classes} selectedId={selectedId} onSelect={setSelectedId} />
+        {!isLoading && !error && todayClasses.length > 0 && (
+          <ClassSelector classes={todayClasses} selectedId={selectedId} onSelect={setSelectedId} />
         )}
       </section>
 
