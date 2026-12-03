@@ -1,0 +1,321 @@
+/* Lab milestone matrix (feature 08). Clean Light Blue tokens, no Tailwind, no dark: selectors. */
+
+.lab-card .lab-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+
+.lab-card .lab-toolbar label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.lab-card .lab-toolbar select {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 14px;
+  min-width: 240px;
+}
+
+.lab-week {
+  color: #0369a1;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lab-matrix-wrap {
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.lab-matrix {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  color: #1e293b;
+  text-align: left;
+}
+
+.lab-matrix th,
+.lab-matrix td {
+  padding: 8px 10px;
+  border-top: 1px solid #f1f5f9;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.lab-matrix thead th {
+  background: #f8fafc;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.lab-sticky {
+  position: sticky;
+  left: 0;
+  background: #ffffff;
+  z-index: 1;
+}
+
+.lab-matrix thead .lab-sticky {
+  background: #f8fafc;
+  z-index: 2;
+}
+
+.lab-matrix tbody tr:hover .lab-sticky {
+  background: #f0f9ff;
+}
+
+.lab-name {
+  display: block;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.lab-group,
+.lab-due {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 400;
+}
+
+.lab-milestone-title {
+  display: block;
+  color: #1e293b;
+}
+
+.lab-total {
+  font-weight: 700;
+  color: #0369a1;
+}
+
+.lab-cell {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  min-width: 110px;
+}
+
+.lab-cell:hover {
+  border-color: #7dd3fc;
+  background: #f0f9ff;
+}
+
+.lab-cell.is-selected {
+  border-color: #0ea5e9;
+  box-shadow: 0 0 0 2px #bae6fd;
+}
+
+.lab-cell--graded {
+  color: #059669;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.lab-cell--late {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.lab-cell--waived {
+  color: #0369a1;
+  background: #f0f9ff;
+  border-color: #bae6fd;
+}
+
+.lab-cell--open {
+  color: #475569;
+  background: #f1f5f9;
+}
+
+.lab-cell--empty {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+/* Grade editor */
+.lab-editor {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 7%);
+  color: #1e293b;
+}
+
+.lab-editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lab-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.lab-editor-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.lab-editor-grid input[type='number'],
+.lab-editor-grid select,
+.lab-editor-grid textarea,
+.lab-milestone-editor input[type='text'],
+.lab-milestone-editor input[type='number'] {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.lab-editor-grid .lab-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+}
+
+.lab-editor-grid .lab-feedback-field {
+  grid-column: 1 / -1;
+}
+
+.lab-preview {
+  margin: 12px 0 0;
+  color: #0369a1;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lab-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Milestone editor */
+.lab-milestone-editor {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #f8fafc;
+}
+
+.lab-milestone-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lab-milestone-head,
+.lab-milestone-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) 80px 100px 110px 100px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.lab-milestone-head {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+/* Student progress */
+.lab-progress {
+  margin-top: 16px;
+}
+
+.lab-subject-card .lab-progress-count {
+  margin: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.lab-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e0f2fe;
+  overflow: hidden;
+}
+
+.lab-progress-fill {
+  height: 100%;
+  background: #0ea5e9;
+  border-radius: 999px;
+}
+
+.lab-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lab-chip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+}
+
+.lab-chip-title {
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.lab-chip--late {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+
+.lab-chip--graded {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+}
+
+.lab-chip--waived {
+  border-color: #bae6fd;
+  background: #f0f9ff;
+}
+
+.lab-feedback {
+  flex-basis: 100%;
+  color: #64748b;
+  font-style: italic;
+}

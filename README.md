@@ -370,6 +370,48 @@ Deleting a resource removes its `StoredFile` only when nothing else references t
 
 Totals sum only rows with `is_voided = false`, per subject and per class type, rounded to 4 decimals once at the end.
 
+**LabMilestoneDefinition (one column of a teacher's lab matrix for a subject and group scope)**
+
+```json
+{
+  "id": "uuid",
+  "teacher_id": "uuid", // creator; the matrix itself is keyed by subject and group_scope
+  "subject": "Baze de date",
+  "group_scope": "933/1", // "933/1", "933", or a year code such as "IE3"
+  "order_index": 1,
+  "title": "Lab 1",
+  "max_points": 10.0,
+  "due_week": 2, // 1-based teaching week, or null
+  "penalty_per_week": 1.0,
+  "max_penalty": null // optional cap on the late penalty
+}
+```
+
+**LabCheckpointGrade (one cell: a student's result on one milestone, unique per pair)**
+
+```json
+{
+  "id": "uuid",
+  "milestone_id": "uuid",
+  "student_id": "uuid",
+  "graded_by_teacher_id": "uuid or null",
+  "class_session_id": "canonical id or null",
+  "status": "completed", // "not_submitted" | "in_progress" | "completed" | "excused"
+  "raw_score": 10.0,
+  "submitted_week": 6,
+  "weeks_late": 4, // max(0, submitted_week - due_week)
+  "penalty_applied": 4.0,
+  "penalty_waived": false,
+  "manual_penalty": null,
+  "penalty_source": "auto", // "auto" | "manual" | "waived"
+  "final_score": 6.0, // max(0, raw_score - penalty), null until a raw score exists
+  "feedback": "Clean code",
+  "updated_at": "2026-11-09T12:00:00Z"
+}
+```
+
+Penalty rule: the penalty is `0` when waived, the manual value when one is set, and otherwise `weeks_late × penalty_per_week` (capped by `max_penalty`). `backend/lab_matrix.py` holds the rule, and the frontend preview mirrors it.
+
 ## API Contracts
 
 Frontend and Backend teams must adhere to these exact endpoints and payloads.
@@ -622,9 +664,18 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **`POST /api/teacher/bonus-points/{entry_id}/void`:** sets `is_voided`, so the entry leaves every total but stays in the ledger. Allowed for the awarding teacher or any teacher assigned to the class (`403` otherwise). Idempotent. Returns the same shape as the award.
 * **`GET /api/teacher/bonus-points`:** the itemised ledger for the teacher's own classes, newest first. Query: `subject`, `class_id`, `class_type`, `student_id`. Voided entries stay listed with `is_voided: true`.
 * **`GET /api/teacher/bonus-points/summary`:** semester totals per student and subject for the teacher's classes. Query: `subject`, `group`, `class_type`. Items: `{student_id, student_name, group, subject, total_points, breakdown_by_type}`. Voided entries are excluded.
-* **`GET /api/student/activity-scores`** (student token): one item per enrolled subject, zeros included, alphabetical. The subjects come from the student's schedule, chosen electives, and any subject with points. Items: `{subject, bonus_total, breakdown_by_type, quiz_total: 0, lab_total: 0, continuous_total, entries}`. `quiz_total` and `lab_total` stay `0` until features 08 and 10 fill them. Only the student's own non-voided entries are listed.
+* **`GET /api/student/activity-scores`** (student token): one item per enrolled subject, zeros included, alphabetical. The subjects come from the student's schedule, chosen electives, and any subject with points. Items: `{subject, bonus_total, breakdown_by_type, quiz_total: 0, lab_total, continuous_total, entries}`. `lab_total` is the sum of the student's lab final scores in that subject (feature 08), and `continuous_total = bonus_total + lab_total`. `quiz_total` stays `0` until feature 10. Only the student's own non-voided entries are listed.
 * **`GET /api/teacher/roster/{class_id}`:** each row adds `session_bonus_points` (this class session) and `subject_activity_total` (the semester, for this subject).
 * **`bonus.awarded` (`WS /ws/user`):** the payload is `{entry_id, class_session_id, subject, class_type, points, reason, session_bonus_points, subject_activity_total}`. A void is not pushed. The student sees it on the next refresh.
+
+### 14. Lab Milestone Matrix
+
+* **`GET /api/teacher/lab-matrix?subject=&group=&auto_init=true`** (teacher who teaches the subject, else `403`): the matrix for one subject and group scope. The first fetch creates **Lab 1..Lab 7** (`max_points` 10, due weeks 2, 4, …, 14, penalty 1 per week) unless `auto_init=false`. **Response:** `{subject, group_scope, current_teaching_week, milestones, rows: [{student_id, student_name, group, total_score, max_possible_score, grades_by_milestone}]}`. Rows cover students whose group matches the scope, plus anyone graded in that matrix.
+* **`PUT /api/teacher/lab-matrix/milestones`:** body `{subject, group_scope, milestones: [{id?, title, max_points, due_week?, penalty_per_week, max_penalty?}]}`. An item with an `id` updates that milestone. An item without one adds a milestone. Order follows the list. A milestone left out is removed only when it has no grades (`409` otherwise). A `409` also blocks lowering `max_points` below an existing raw score. Changing `due_week`, `penalty_per_week`, or `max_penalty` recalculates the **auto** cells in the same transaction. Manual and waived cells keep their penalty. Raw scores and submitted weeks never change. **Response:** `{milestones, recalculated, skipped_manual, skipped_waived}`.
+* **`PUT /api/teacher/lab-matrix/grade`:** body `{milestone_id, student_id, status?, raw_score?, submitted_week?, penalty_waived?, manual_penalty?, class_session_id?, feedback?}`. Any teacher of the subject may grade, including a student from another group. `422` when the raw score exceeds the milestone maximum. `submitted_week` defaults to the current teaching week when a raw score is given. Upserts the cell and returns `{grade, total_score}`.
+* **`GET /api/student/lab-progress`** (student token): the student's milestones and grades, grouped by subject. Includes matrices where the student was graded in another group. Each subject has `{subject, completed_count, milestone_count, total_score, max_possible_score, milestones: [{milestone, grade}]}`.
+* **Activity totals:** `GET /api/student/activity-scores` (§13) fills `lab_total` from these final scores and adds it to `continuous_total`.
+* **Shared helper:** `record_milestone_grade` in `backend/lab_matrix.py` writes one cell and does not commit. Feature 09 (lab demo queue) calls it when a ticket is graded.
 
 ## Student Dashboard Flow
 
@@ -645,6 +696,8 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Subject Activity & Scores (`StudentActivityScores`):** A card per enrolled subject with the total (`continuous_total`, in pts), pills for lecture, seminar, and lab points (non-zero only), and a collapsible activity log (date, class type, signed points, instructor, note). A `bonus.awarded` event shows a toast such as "+0.25 pts in Baze de date!" and reloads the cards.
 * **Roster quick awards (`StudentRoster`, `BonusPointPopover`):** On the teacher page each student row has an **Activity** cell (`1.25 pts (+0.25 today)`) and three one-tap pills (**+0.25**, **+0.5**, **+1.0**) that award immediately. **+ Custom / −** opens a panel with a free number (step 0.25, ±100) and a note. A note is required when removing points. The panel also lists this class's entries for the student, with **Void** on each.
 * **Subject totals (`TeacherActivitySummary`):** Below the teacher's Teams panel. Pick a subject and a class type to see each student's semester total and breakdown, then **Export CSV**. Voided entries are not counted.
+* **Lab milestones (`LabMatrixGrid`, `LabGradeEditor`, `LabMilestoneEditor`):** Below the subject totals, one panel per subject and group the teacher teaches. The grid is a spreadsheet with a sticky student column, one column per milestone (due week and maximum shown), and a total. Each cell reads like `8/10 (-2 late)`, `10/10 (waived)`, or `Not graded`. Clicking a cell opens the grade editor: status, raw score, submitted week (prefilled with the current teaching week), a waiver checkbox, a manual penalty, and feedback. A live preview shows "2 weeks late -> -2 pts" before saving. **Configure milestones** adds, renames, reorders, and removes labs, and edits due weeks, penalty per week, and the cap. Saving reports how many automatic penalties were recalculated.
+* **Lab progress (`StudentLabProgress`):** On the student dashboard, under Subject Activity & Scores. One card per subject shows completed labs, a progress bar, the total in points, and a chip per milestone with its grade, late penalty or **waived** tag, and instructor feedback.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.
