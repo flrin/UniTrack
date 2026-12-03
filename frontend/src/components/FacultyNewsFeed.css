@@ -1,0 +1,155 @@
+.news-card .news-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.news-card h2 {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.news-badge {
+  background: #0ea5e9;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 2px 8px;
+}
+
+.news-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.news-note {
+  color: #059669;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+
+.news-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 0 16px;
+}
+
+.news-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.news-chip {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 0.85rem;
+  padding: 4px 12px;
+}
+
+.news-chip--active {
+  background: #0ea5e9;
+  border-color: #0ea5e9;
+  color: #ffffff;
+}
+
+.news-list {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.news-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+.news-item--unread {
+  background: #f8fbff;
+  border-color: #bae6fd;
+}
+
+.news-meta {
+  align-items: center;
+  color: #64748b;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  gap: 8px;
+}
+
+.news-pill {
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 2px 10px;
+}
+
+.news-pill--scholarships {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.news-pill--internships {
+  background: #e0f2fe;
+  color: #0284c7;
+}
+
+.news-pill--tuition {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+.news-pill--schedule {
+  background: #fff1f2;
+  color: #be123c;
+}
+
+.news-pill--general {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.news-lang {
+  font-weight: 600;
+}
+
+.news-unread-dot {
+  background: #0ea5e9;
+  border-radius: 999px;
+  display: inline-block;
+  height: 8px;
+  width: 8px;
+}
+
+.news-title {
+  color: #1e293b;
+  font-size: 1rem;
+  margin: 0;
+}
+
+.news-summary {
+  color: #64748b;
+  margin: 0;
+}
+
+.news-link {
+  color: #0284c7;
+  font-size: 0.9rem;
+  font-weight: 600;
+  justify-self: start;
+}

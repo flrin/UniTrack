@@ -61,6 +61,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `GOOGLE_MAPS_API_KEY` | Optional API key for Google Maps Geocoding API (`GOOGLE_GEOCODING_API_KEY` / `GOOGLE_API_KEY` also accepted; falls back to campus coordinates if unset). Also enables Distance Matrix travel times (walking and transit) for commute alerts; without it commute alerts use a heuristic | *None* (uses campus-building fallback logic) |
 | `SCRAPE_ALL_ROOM_TIMETABLES` | Set to `0` to skip per-room timetable scraping during `POST /api/schedule/refresh` and `POST /api/rooms/sync` (tests set `0`) | `1` |
 | `COMMUTE_BUFFER_MINUTES` | Extra minutes added to each commute's travel time when computing `leave_by_time` in `GET /api/student/commutes` (the `buffer_minutes` query parameter overrides it, 0–60) | `5` |
+| `NEWS_REFRESH_MINUTES` | Background refresh interval for faculty announcements from cs.ubbcluj.ro. The job runs once at startup and then on this interval; `0` disables it (`POST /api/news/refresh` still works; tests set `0`) | `120` |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -127,6 +128,9 @@ The `scraper.py` pipeline handles base schedules, room mappings, optional (elect
   * Geocodes addresses primarily via the Google Maps Geocoding API if `GOOGLE_MAPS_API_KEY` is configured, with built-in fallbacks for known UBB buildings (Cantemir, FSEGA, Mathematica, NTT Data, etc.; the Cantemir fallback is `46.7729, 23.6213`, str. Teodor Mihali nr. 56).
 * **Room Timetables (feature 02):** `https://www.cs.ubbcluj.ro/files/orar/{year}-{semester}/sali/{room}.html`, one page per physical room. Codes containing `/` (e.g. `2/I`) try `%2F` first and `_` second. Tables are read by header name (Ziua, Orele, Frecventa, Anul/Formatia, Tipul, Disciplina, Cadrul didactic). Runs only from `POST /api/schedule/refresh` and `POST /api/rooms/sync`, never from `POST /api/seed`. A room whose page returns 404 on both filenames is listed in `rooms_skipped` and loses its slots; other failures keep the room's existing slots.
   * Teaching weeks count from the Monday of the week containing October 1 (semester 1) or 1 February (semester 2, an assumption to verify against UBB's calendar). Break weeks are not modelled yet.
+* **Faculty News (feature 04):** `https://www.cs.ubbcluj.ro/anunturi/`, `/anunturi/anunturi-studenti/` (RO), and `/news-announcements/` (EN), plus the `/anunturi/feed/` and `/news-announcements/feed/` RSS feeds when they exist (a 404 there is skipped silently). Listing pages are read as WordPress archives (`article` elements with a title link, `time[datetime]`, and an excerpt), then sidebar notices under "Informații utile", "Anunțuri recente", or "Recent Posts" (matched accent-insensitively). Each item is classified by keyword into `Scholarships`, `Internships`, `Tuition/Admin`, `Schedule/Exams`, or `General`, and deduplicated by canonical URL (scheme and host lowercased, query, fragment, and trailing slash removed).
+  * Runs from the background job and `POST /api/news/refresh`, never from `POST /api/seed`. Only a failure of every required source is an error (`502`). A single failed source is listed in `failed_sources`.
+  * **Unverified layout:** the UBB host was unreachable from the development sandbox, so the parsers are tested against fixtures modelled on the WordPress archive and sidebar patterns. Check them against the live pages when network access is available.
 * **Optional Courses (Electives):** `https://www.cs.ubbcluj.ro/lista-cursurilor-optionale-alese-pentru-anul-universitar-{year}-{year + 1}/`
   * Navigates `<td class="lyf_td_filename">` links, downloads undergraduate elective PDFs in memory with `pypdf`, and marks matching `ClassSession` rows with `is_optional = True`.
 * **Academic Calendar, Multi-Week Expansion & Time Normalization:**
@@ -252,6 +256,35 @@ Empty `class_type` and `required_group` are stored as `""` (not `NULL`) so the u
 ```
 
 Only Google results are cached, and entries older than 30 days are refreshed on the next request. Heuristic estimates are cheap and are recomputed on every request.
+
+**FacultyAnnouncement (one row per announcement scraped from cs.ubbcluj.ro)**
+
+```json
+{
+  "id": "sha256 hex of the canonical URL", // Link-less sidebar text falls back to sha256("sidebar:" + normalized title)
+  "title": "Bursa Erasmus pentru semestrul 1",
+  "summary": "Depunerea dosarelor se face pana pe 15 noiembrie.", // Nullable; plain text, at most 300 characters
+  "url": "https://www.cs.ubbcluj.ro/anunturi/bursa-erasmus-2026/",
+  "language": "ro", // "ro" | "en"
+  "source_section": "main_ro", // "main_ro" | "students_ro" | "news_en" | "sidebar" | "rss"
+  "category": "Scholarships", // "Scholarships" | "Internships" | "Tuition/Admin" | "Schedule/Exams" | "General"
+  "published_at": "2026-11-02T07:30:00Z", // Nullable; sidebar notices carry no date
+  "scraped_at": "2026-11-02T10:00:00Z" // First ingestion. Ordering falls back to this when published_at is null
+}
+```
+
+**UserAnnouncementRead (read state per user and announcement, unique on `user_id` + `announcement_id`)**
+
+```json
+{
+  "id": "uuid",
+  "user_id": "uuid",
+  "announcement_id": "sha256 hex",
+  "read_at": "2026-11-02T10:05:00Z"
+}
+```
+
+Both foreign keys use `ondelete="CASCADE"`. SQLite enforces that only when foreign-key enforcement is on.
 
 ## API Contracts
 
@@ -453,6 +486,19 @@ Back-to-back classes in different buildings on one campus day, with the time to 
 * **Response (200 OK):** `[{"from_class_id": "...", "from_subject": "Analiza matematica", "from_building": "Univ Dimitrie Cantemir", "from_room": "DC504", "from_end_time": "2026-11-10T09:40:00Z", "to_class_id": "...", "to_subject": "Mathematica", "to_building": "Cladirea FSEGA", "to_room": "C310", "to_start_time": "2026-11-10T10:00:00Z", "to_lat": 46.7732, "to_lng": 23.6236, "gap_minutes": 20, "distance_meters": 2100, "walking_minutes": 26, "bus_minutes": 16, "recommended_mode": "bus", "recommended_minutes": 16, "buffer_minutes": 5, "leave_by_time": "2026-11-10T09:39:00Z", "tight_connection": false, "source": "heuristic"}]`
 * `to_lat` and `to_lng` are the destination building coordinates, used for the **Open in Maps** link.
 
+### 10. Faculty News
+
+Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes `Authorization: Bearer <uuid>`.
+
+* **`GET /api/news`**
+  * **Query params:** `category` (one of the five categories; anything else is `422`), `language` (`ro` | `en` | `all`, default `all`), `unread_only` (`bool`, default `false`), `limit` (`1`–`100`, default `30`), `offset` (default `0`).
+  * **Ordering:** newest first by `published_at`, falling back to `scraped_at` when the date is missing.
+  * **Response (200 OK):** `{"items": [{"id": "...", "title": "...", "summary": null, "url": "...", "language": "en", "source_section": "news_en", "category": "General", "published_at": null, "scraped_at": "2026-11-01T09:00:00Z", "is_read": false}], "unread_count": 3}`. `unread_count` covers every announcement and ignores the filters.
+* **`POST /api/news/{announcement_id}/read`:** idempotent. Returns `404` for an unknown announcement or user. **Response:** `{"unread_count": 2}`.
+* **`POST /api/news/read-all`:** marks every announcement read. **Response:** `{"unread_count": 0}`.
+* **`POST /api/news/refresh`:** scrapes now. **Response (200 OK):** `{"created": 2, "total": 41, "failed_sources": []}`. Returns `502` only when every required source failed.
+* **Background job:** started from FastAPI's `lifespan`. It runs at startup and then every `NEWS_REFRESH_MINUTES`. Failures are logged and the loop continues.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -462,9 +508,11 @@ Back-to-back classes in different buildings on one campus day, with the time to 
 * **Free Classrooms (`FreeClassroomFinder`):** Shown below the map on the student dashboard and below the teacher's Teams panel. Pills filter by building (only buildings with rooms present), a toggle adds rooms freeing within 15 minutes, and "Nearest to me" takes a one-shot GPS fix (`getCurrentPosition`) for the distance sort. The list refreshes every 60 seconds from `GET /api/rooms/free`.
 * **Commutes Today (`CommuteAlertCard`):** Lists today's cross-building legs from `GET /api/student/commutes`, refreshed every 60 seconds. Each leg shows its route, travel estimate, and leave-by time, plus a "Tight gap" pill when the connection is short. Five minutes before leave-by the card shows "Get ready to leave in N min". From leave-by until the next class starts it shows "Leave now for {subject} in {room}!" with an **Open in Maps** link. A leg disappears once its next class starts.
 * **Browser notifications (`NotificationPermissionBar`, `notificationService`):** While the browser permission is `default`, a bar offers **Enable notifications**. With permission granted, the heads-up and leave-now moments also raise a native notification. Each alert fires at most once per leg per campus day (claims are stored in `sessionStorage` under `unitrack.notifications.sent`). Without permission, or where the Notifications API is unavailable, only the in-app card is shown.
+* **Faculty News (`FacultyNewsFeed`):** A card below Free Classrooms, also shown on the teacher page. Category and language chips filter the list from `GET /api/news`. The card shows an unread badge and a dot on unread items, with **Mark all read** and **Refresh** (`POST /api/news/refresh`). Opening a link marks that item read. The list reloads every 5 minutes.
+* **New-announcement alerts (`useNewsNotifications`):** Every 5 minutes and on window focus, the app fetches the 10 newest announcements and compares them with `localStorage["unitrack.news.last_seen_id"]`. The first visit only sets that baseline. After that, new items show an in-app toast (`ToastBanner`). With permission granted, up to 3 browser notifications are also sent, tagged `news-{id}`.
 
 ## UI/UX & Thematic Guidelines
-All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Use standard Tailwind CSS classes and keep the interface consistent across student and teacher flows.
+All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Styles live in co-located `.css` files that use these tokens; Tailwind is not used. Keep the interface consistent across student and teacher flows. Every browser notification is paired with an in-app `ToastBanner`, so alerts stay visible when permission is denied. v2 adds WebSockets, browser notifications, local file uploads, and interactive in-class tools.
 
 *   **Global Theme:** Strictly Light Mode. Do not write or generate `dark:` class variants.
 *   **Color Palette:**
