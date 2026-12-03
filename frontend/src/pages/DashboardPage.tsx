@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import AppHeader from '../components/AppHeader'
+import CommuteAlertCard from '../components/CommuteAlertCard'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import LocationOverridePanel from '../components/LocationOverridePanel'
 import MapView from '../components/MapView'
+import NotificationPermissionBar from '../components/NotificationPermissionBar'
 import ScheduleList from '../components/ScheduleList'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
@@ -176,6 +178,8 @@ export default function DashboardPage({
           </div>
         )}
       </section>
+      <NotificationPermissionBar />
+      <CommuteAlertCard />
       <LocationOverridePanel
         buildingPresets={buildingPresets}
         effectiveLocation={location}

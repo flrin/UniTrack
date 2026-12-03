@@ -58,8 +58,9 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `CAMPUS_TIMEZONE` | IANA timezone used to convert timetable hours to UTC and format local times | `Europe/Bucharest` |
 | `UBB_ORAR_BASE_URL` | Optional full override for `https://www.cs.ubbcluj.ro/files/orar/{year}-{semester}` | Derived from `ACADEMIC_YEAR` & `ACADEMIC_SEMESTER` |
 | `STUDENT_SCHEDULE_BASE_URL` | Optional override for the tabular schedules directory | `{UBB_ORAR_BASE_URL}/tabelar` |
-| `GOOGLE_MAPS_API_KEY` | Optional API key for Google Maps Geocoding API (`GOOGLE_GEOCODING_API_KEY` / `GOOGLE_API_KEY` also accepted; falls back to campus coordinates if unset) | *None* (uses campus-building fallback logic) |
+| `GOOGLE_MAPS_API_KEY` | Optional API key for Google Maps Geocoding API (`GOOGLE_GEOCODING_API_KEY` / `GOOGLE_API_KEY` also accepted; falls back to campus coordinates if unset). Also enables Distance Matrix travel times (walking and transit) for commute alerts; without it commute alerts use a heuristic | *None* (uses campus-building fallback logic) |
 | `SCRAPE_ALL_ROOM_TIMETABLES` | Set to `0` to skip per-room timetable scraping during `POST /api/schedule/refresh` and `POST /api/rooms/sync` (tests set `0`) | `1` |
+| `COMMUTE_BUFFER_MINUTES` | Extra minutes added to each commute's travel time when computing `leave_by_time` in `GET /api/student/commutes` (the `buffer_minutes` query parameter overrides it, 0–60) | `5` |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -234,6 +235,23 @@ Empty `class_type` and `required_group` are stored as `""` (not `NULL`) so the u
   "formatia": "933/1"
 }
 ```
+
+**TravelTimeCache (Google Distance Matrix result per ordered building pair)**
+
+```json
+{
+  "id": "46.7729,23.6213->46.7732,23.6236", // "{origin_key}->{dest_key}"; keys are campus coordinates rounded to 4 decimals
+  "origin_name": "Univ Dimitrie Cantemir, etaj 5",
+  "dest_name": "Cladirea FSEGA",
+  "distance_meters": 2120.0,
+  "walking_minutes": 26,
+  "bus_minutes": 16,
+  "source": "google_distance_matrix",
+  "updated_at": "2026-11-10T07:00:00Z"
+}
+```
+
+Only Google results are cached, and entries older than 30 days are refreshed on the next request. Heuristic estimates are cheap and are recomputed on every request.
 
 ## API Contracts
 
@@ -421,6 +439,20 @@ Physical rooms with no class on the room timetable right now, on the campus cloc
 * **`POST /api/rooms/sync`** (teacher only): re-scrapes the room legend and room timetables without reseeding class sessions.
   * **Response (200 OK):** `{"status": "success", "rooms_synced": 73, "rooms_skipped": ["2/I"], "slots_written": 1200}`. Returns `{"status": "skipped", ...}` in July–September and `502` when UBB cannot be reached.
 
+### 9. Commute Alerts (Leave-By Times)
+
+Back-to-back classes in different buildings on one campus day, with the time to leave the current building. Sessions in virtual rooms or online (`virtual`, `nepreciz`, `online`, `teams` in the building or room name) are ignored.
+
+* **Endpoint:** `GET /api/student/commutes`
+* **Headers:** `Authorization: Bearer <token>` (student)
+* **Query params:** `date` (`YYYY-MM-DD`, campus date, default today), `buffer_minutes` (`0`–`60`, default `COMMUTE_BUFFER_MINUTES`).
+* **Pairing rules:** consecutive classes on the same campus day with a gap of 0 to 60 minutes. Buildings within 80 m of each other count as the same building and are skipped.
+* **Travel time:** a `TravelTimeCache` hit, else Google Distance Matrix (walking and transit) when `GOOGLE_MAPS_API_KEY` is set, else a heuristic (walking: 1.30 × straight-line distance at 80 m/min; bus: 1.35 × distance at 300 m/min plus 6 minutes boarding). A Google error falls back to the heuristic without caching.
+* **Recommendation:** walk when the distance is 600 m or less, or when walking is no slower than the bus; otherwise take the bus.
+* **Leave-by:** `to_start_time − (recommended_minutes + buffer_minutes)`. `tight_connection` is `true` when the recommended travel time is longer than the gap.
+* **Response (200 OK):** `[{"from_class_id": "...", "from_subject": "Analiza matematica", "from_building": "Univ Dimitrie Cantemir", "from_room": "DC504", "from_end_time": "2026-11-10T09:40:00Z", "to_class_id": "...", "to_subject": "Mathematica", "to_building": "Cladirea FSEGA", "to_room": "C310", "to_start_time": "2026-11-10T10:00:00Z", "to_lat": 46.7732, "to_lng": 23.6236, "gap_minutes": 20, "distance_meters": 2100, "walking_minutes": 26, "bus_minutes": 16, "recommended_mode": "bus", "recommended_minutes": 16, "buffer_minutes": 5, "leave_by_time": "2026-11-10T09:39:00Z", "tight_connection": false, "source": "heuristic"}]`
+* `to_lat` and `to_lng` are the destination building coordinates, used for the **Open in Maps** link.
+
 ## Student Dashboard Flow
 
 * **Configuration & Auth (`StudentConfigForm`):** Requires the student's UUID token (stored in `localStorage` under `unitrack.auth.token` on save), a valid 3- or 4-digit UBB base group (`isValidBaseGroup`), and a semi-group (`1` or `2`). Optional courses are fetched from `GET /api/student/optionals?group=...` once a valid base group is entered.
@@ -428,6 +460,8 @@ Physical rooms with no class on the room timetable right now, on the campus cloc
 * **Map & Heartbeat (`DashboardPage`, `useAttendanceHeartbeat`, `MapView`):** Polls GPS only while a class window is active (immediate check-in + 60-second cadence), sends `POST /api/student/checkin`, and shares each successful GPS fix along with the active/next class's target coordinates with `MapView`. Missing credentials and HTTP/request errors remain visible as alerts.
 * **Teacher Teams Panel (`TeacherPage`, `TeacherTeamsPanel`):** Below the roster, the teacher picks a scope for the selected class's subject (all classes, this class type, or this group when the class is not a lecture) and saves a join code and/or link via `PUT /api/teacher/teams`. An existing channel for that scope prefills the form; **Remove** calls `DELETE /api/teacher/teams/{channel_id}`. Saving reloads the class list so the student-facing badge updates.
 * **Free Classrooms (`FreeClassroomFinder`):** Shown below the map on the student dashboard and below the teacher's Teams panel. Pills filter by building (only buildings with rooms present), a toggle adds rooms freeing within 15 minutes, and "Nearest to me" takes a one-shot GPS fix (`getCurrentPosition`) for the distance sort. The list refreshes every 60 seconds from `GET /api/rooms/free`.
+* **Commutes Today (`CommuteAlertCard`):** Lists today's cross-building legs from `GET /api/student/commutes`, refreshed every 60 seconds. Each leg shows its route, travel estimate, and leave-by time, plus a "Tight gap" pill when the connection is short. Five minutes before leave-by the card shows "Get ready to leave in N min". From leave-by until the next class starts it shows "Leave now for {subject} in {room}!" with an **Open in Maps** link. A leg disappears once its next class starts.
+* **Browser notifications (`NotificationPermissionBar`, `notificationService`):** While the browser permission is `default`, a bar offers **Enable notifications**. With permission granted, the heads-up and leave-now moments also raise a native notification. Each alert fires at most once per leg per campus day (claims are stored in `sessionStorage` under `unitrack.notifications.sent`). Without permission, or where the Notifications API is unavailable, only the in-app card is shown.
 
 ## UI/UX & Thematic Guidelines
 All frontend components must strictly adhere to a unified "Clean Light Blue" design system. Do not invent custom color palettes, CSS frameworks, or dark mode overrides. Use standard Tailwind CSS classes and keep the interface consistent across student and teacher flows.

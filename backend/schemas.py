@@ -1,10 +1,37 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 TEAMS_CLASS_TYPES = {"curs": "Curs", "laborator": "Laborator", "seminar": "Seminar"}
+
+
+class CommuteLegItem(BaseModel):
+    """A back-to-back class pair in different buildings, with travel estimate and leave-by time."""
+
+    from_class_id: str
+    from_subject: str
+    from_building: str
+    from_room: Optional[str] = None
+    from_end_time: datetime
+    to_class_id: str
+    to_subject: str
+    to_building: str
+    to_room: Optional[str] = None
+    to_start_time: datetime
+    to_lat: float  # destination coordinates, for the "Open in Maps" link
+    to_lng: float
+    gap_minutes: int
+    distance_meters: int
+    walking_minutes: int
+    bus_minutes: int
+    recommended_mode: Literal["walk", "bus"]
+    recommended_minutes: int
+    buffer_minutes: int
+    leave_by_time: datetime
+    tight_connection: bool
+    source: Literal["heuristic", "google_distance_matrix"]
 
 
 class ClassroomItem(BaseModel):
