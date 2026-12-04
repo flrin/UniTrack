@@ -17,6 +17,7 @@ import FacultyNewsFeed from '../components/FacultyNewsFeed'
 import FreeClassroomFinder from '../components/FreeClassroomFinder'
 import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
 import TeamsChannelBadge from '../components/TeamsChannelBadge'
+import SectionLayout from '../components/SectionLayout'
 import { useRosterPolling } from '../hooks/useRosterPolling'
 import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClient'
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
@@ -26,6 +27,7 @@ import { matrixScopesFromClasses } from '../utils/labMatrix'
 import { isLabClassType } from '../utils/labQueue'
 import { uniqueSubjects } from '../utils/resources'
 import { todayTeacherClasses } from '../utils/teacherSchedule'
+import type { NavCategory } from '../utils/sectionNav'
 
 interface Props {
   onLogout: () => void
@@ -35,6 +37,16 @@ interface Props {
 function findInitialClassId(items: TeacherClass[]): string {
   const current = findCurrentClass(items)
   return current ? current.id : items[0]?.id || ''
+}
+
+/** Shown in a panel that needs a selected class, or that applies only to some classes. */
+function NoteCard({ title, text }: { title: string; text: string }) {
+  return (
+    <section className="dashboard-card">
+      <h2>{title}</h2>
+      <p className="intro">{text}</p>
+    </section>
+  )
 }
 
 export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
@@ -135,6 +147,193 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
       ? selected.group
       : selected ? `Group ${selected.group}` : ''
 
+  const categories: NavCategory[] = [
+    {
+      id: 'class',
+      label: 'Class',
+      sections: [
+        {
+          id: 'roster',
+          label: 'Roster',
+          content: selected ? (
+            <section className="dashboard-card">
+              <h2>{selected.subject}</h2>
+              <p className="intro">
+                {selected.time} · {selectedGroupLabel}
+              </p>
+              {selected.teams && <TeamsChannelBadge teams={selected.teams} />}
+              <button className="materials-button" onClick={() => setMaterialsOpen(true)} type="button">
+                Materials
+              </button>
+              <StudentRoster
+                classId={selected.id}
+                onChanged={handleActivityChanged}
+                onOverride={handleOverride}
+                students={students}
+              />
+            </section>
+          ) : (
+            <NoteCard title="Roster" text="Select a class in the schedule first." />
+          ),
+        },
+        {
+          id: 'lab-queue',
+          label: 'Lab queue',
+          content: !selected ? (
+            <NoteCard title="Lab queue" text="Select a class in the schedule first." />
+          ) : isLabClassType(selected.class_type) ? (
+            <TeacherLabQueuePanel classId={selected.id} group={selected.group} subject={selected.subject} />
+          ) : (
+            <NoteCard title="Lab queue" text="The lab queue applies to lab classes." />
+          ),
+        },
+        {
+          id: 'live-poll',
+          label: 'Live poll or quiz',
+          content: selected ? (
+            <TeacherPollPanel classId={selected.id} classType={selected.class_type ?? null} />
+          ) : (
+            <NoteCard title="Live poll or quiz" text="Select a class in the schedule first." />
+          ),
+        },
+        {
+          id: 'anonymous-qa',
+          label: 'Anonymous Q&A',
+          content: selected ? (
+            <QAWallPanel classId={selected.id} role="teacher" subject={selected.subject} />
+          ) : (
+            <NoteCard title="Anonymous Q&A" text="Select a class in the schedule first." />
+          ),
+        },
+        // Listed only for elective classes, as the verify panel only applies to them.
+        ...(selected?.is_optional
+          ? [
+              {
+                id: 'elective-verify',
+                label: 'Electives verify',
+                content: <ElectiveVerifyPanel students={students} subject={selected.subject} />,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      id: 'messages',
+      label: 'Messages',
+      sections: [
+        {
+          id: 'broadcasts',
+          label: 'Broadcasts',
+          content: selected ? (
+            <TeacherBroadcastPanel
+              onChanged={() => setFetchTrigger((prev) => prev + 1)}
+              selected={selected}
+            />
+          ) : (
+            <NoteCard title="Broadcasts" text="Select a class in the schedule first." />
+          ),
+        },
+        {
+          id: 'teams',
+          label: 'Teams channel',
+          content: selected ? (
+            <TeacherTeamsPanel
+              onChanged={() => setFetchTrigger((prev) => prev + 1)}
+              selected={selected}
+            />
+          ) : (
+            <NoteCard title="Teams channel" text="Select a class in the schedule first." />
+          ),
+        },
+      ],
+    },
+    {
+      id: 'exams-offices',
+      label: 'Exams & offices',
+      sections: [
+        {
+          id: 'teacher-exams',
+          label: 'Exams & retakes',
+          content: (
+            <section className="dashboard-card">
+              <h2>Exams &amp; retakes</h2>
+              <TeacherExamManager subjects={uniqueSubjects(classes)} />
+            </section>
+          ),
+        },
+        {
+          id: 'teacher-office-hours',
+          label: 'Office hours',
+          content: (
+            <section className="dashboard-card">
+              <h2>Office hours</h2>
+              <TeacherOfficeHoursPanel />
+            </section>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'activity',
+      label: 'Activity',
+      sections: [
+        {
+          id: 'activity-summary',
+          label: 'Activity summary',
+          content: <TeacherActivitySummary refreshKey={activityKey} subjects={uniqueSubjects(classes)} />,
+        },
+        {
+          id: 'lab-matrix',
+          label: 'Lab matrix',
+          content: (
+            <LabMatrixGrid
+              onChanged={handleActivityChanged}
+              refreshKey={activityKey}
+              scopes={matrixScopesFromClasses(classes)}
+            />
+          ),
+        },
+      ],
+    },
+    {
+      id: 'campus',
+      label: 'Campus',
+      sections: [
+        {
+          id: 'resources',
+          label: 'Resource library',
+          content: <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />,
+        },
+        {
+          id: 'free-rooms',
+          label: 'Free classrooms',
+          content: <FreeClassroomFinder />,
+        },
+        {
+          id: 'faculty-news',
+          label: 'Faculty news',
+          content: <FacultyNewsFeed />,
+        },
+      ],
+    },
+    {
+      id: 'account',
+      label: 'Account',
+      sections: [
+        {
+          id: 'calendar-sync',
+          label: 'Calendar sync',
+          content: (
+            <section className="dashboard-card">
+              <h2>Calendar sync</h2>
+              <CalendarSubscriptionCard role="teacher" />
+            </section>
+          ),
+        },
+      ],
+    },
+  ]
+
   return (
     <main className="dashboard-page" key={authVersion}>
       <header className="dashboard-header">
@@ -219,61 +418,7 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
         )}
       </section>
 
-      {selected && (
-        <section className="dashboard-card" style={{ marginTop: 24 }}>
-          <h2>{selected.subject}</h2>
-          <p className="intro">
-            {selected.time} · {selectedGroupLabel}
-          </p>
-          {selected.teams && <TeamsChannelBadge teams={selected.teams} />}
-          <button className="materials-button" onClick={() => setMaterialsOpen(true)} type="button">
-            Materials
-          </button>
-          <StudentRoster
-            classId={selected.id}
-            onChanged={handleActivityChanged}
-            onOverride={handleOverride}
-            students={students}
-          />
-          {isLabClassType(selected.class_type) && (
-            <TeacherLabQueuePanel classId={selected.id} group={selected.group} subject={selected.subject} />
-          )}
-          <TeacherPollPanel classId={selected.id} classType={selected.class_type ?? null} />
-          <QAWallPanel classId={selected.id} role="teacher" subject={selected.subject} />
-          {selected.is_optional && <ElectiveVerifyPanel students={students} subject={selected.subject} />}
-        </section>
-      )}
-
-      {selected && (
-        <TeacherBroadcastPanel
-          onChanged={() => setFetchTrigger((prev) => prev + 1)}
-          selected={selected}
-        />
-      )}
-
-      {selected && (
-        <TeacherTeamsPanel
-          onChanged={() => setFetchTrigger((prev) => prev + 1)}
-          selected={selected}
-        />
-      )}
-      <section className="dashboard-card">
-        <h2>Exams &amp; retakes</h2>
-        <TeacherExamManager subjects={uniqueSubjects(classes)} />
-      </section>
-      <section className="dashboard-card">
-        <h2>Office hours</h2>
-        <TeacherOfficeHoursPanel />
-      </section>
-      <section className="dashboard-card">
-        <h2>Calendar sync</h2>
-        <CalendarSubscriptionCard role="teacher" />
-      </section>
-      <TeacherActivitySummary refreshKey={activityKey} subjects={uniqueSubjects(classes)} />
-      <LabMatrixGrid onChanged={handleActivityChanged} refreshKey={activityKey} scopes={matrixScopesFromClasses(classes)} />
-      <ResourceLibraryPanel role="teacher" subjects={uniqueSubjects(classes)} />
-      <FreeClassroomFinder />
-      <FacultyNewsFeed />
+      <SectionLayout categories={categories} />
       {materialsOpen && selected && (
         <ClassDetailDrawer
           classId={selected.id}
