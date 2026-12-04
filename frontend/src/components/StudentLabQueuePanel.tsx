@@ -27,6 +27,8 @@ import './LabQueue.css'
 /** Re-check a visiting lab's position this often while checked in, so the presence record stays fresh. */
 const VISIT_RECHECK_MS = 60_000
 const QUEUE_REFRESH_MS = 30_000
+/** A join that gets no answer in this time is reported as an error instead of leaving the button stuck. */
+const JOIN_TIMEOUT_MS = 15_000
 
 interface Props {
   /** Labs running now from the student's own schedule. */
@@ -210,21 +212,25 @@ export default function StudentLabQueuePanel({ homeLabs, refreshKey = 0 }: Props
 
   const handleJoin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!selected) return
+    if (!selected || busy) return
+    // The button stays enabled, so a missing note is explained here instead of doing nothing.
     const error = validateJoinDraft({ note, milestoneId: milestoneId || null, attachmentFileId })
     if (error) {
+      setActionMessage(null)
       setActionError(error)
       return
     }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), JOIN_TIMEOUT_MS)
     setBusy(true)
     setActionError(null)
     setActionMessage(null)
     try {
-      const next = await joinLabQueue(selected.classId, {
-        note,
-        milestoneId: milestoneId || null,
-        attachmentFileId,
-      })
+      const next = await joinLabQueue(
+        selected.classId,
+        { note, milestoneId: milestoneId || null, attachmentFileId },
+        { signal: controller.signal },
+      )
       setSnapshot(next)
       setNote('')
       setMilestoneId('')
@@ -232,8 +238,15 @@ export default function StudentLabQueuePanel({ homeLabs, refreshKey = 0 }: Props
       setAttachmentName('')
       setActionMessage('You are in the queue.')
     } catch (err: unknown) {
-      setActionError(errorText(err))
+      setActionError(
+        controller.signal.aborted
+          ? `The server did not answer within ${JOIN_TIMEOUT_MS / 1000} seconds. Check your connection and try again.`
+          : errorText(err),
+      )
+      // Reload the queue so the page shows what the server really has.
+      setReloadTick((tick) => tick + 1)
     } finally {
+      window.clearTimeout(timeout)
       setBusy(false)
     }
   }
@@ -368,10 +381,10 @@ export default function StudentLabQueuePanel({ homeLabs, refreshKey = 0 }: Props
               </p>
               <button
                 className="primary-button"
-                disabled={busy || uploading || !note.trim() || (selected.isVisit && !selected.checkedIn)}
+                disabled={busy || uploading || (selected.isVisit && !selected.checkedIn)}
                 type="submit"
               >
-                Join queue
+                {busy ? 'Joining…' : uploading ? 'Uploading file…' : 'Join queue'}
               </button>
             </form>
           )}

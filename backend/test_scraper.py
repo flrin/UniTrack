@@ -4,7 +4,11 @@ from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
-from database import Base, SessionLocal, engine
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from database import Base, get_db
 from main import app
 from models import AttendanceRecord, ClassSession, User
 from scraper import (
@@ -24,20 +28,31 @@ from scraper import (
 
 class TestUniTrackScraper(unittest.TestCase):
     def setUp(self):
-        Base.metadata.create_all(bind=engine)
-        self.db = SessionLocal()
-        self.db.query(AttendanceRecord).delete()
-        self.db.query(ClassSession).delete()
-        self.db.query(User).delete()
-        self.db.commit()
+        # In-memory database. These tests seed and delete users, sessions and attendance,
+        # so they must never open the real database file.
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        self.db = self.SessionLocal()
+
+        def override_get_db():
+            db = self.SessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
         _GEOCODE_CACHE.clear()
 
     def tearDown(self):
-        self.db.query(AttendanceRecord).delete()
-        self.db.query(ClassSession).delete()
-        self.db.query(User).delete()
-        self.db.commit()
+        app.dependency_overrides.clear()
         self.db.close()
+        self.engine.dispose()
 
     # -----------------------------------------------------------------------
     # Sub-issue 21: Room Geocoding & Legenda Parsing
