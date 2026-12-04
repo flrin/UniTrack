@@ -20,6 +20,7 @@ import CalendarSubscriptionCard from '../components/CalendarSubscriptionCard'
 import QAWallPanel from '../components/QAWallPanel'
 import StudentPollPanel from '../components/StudentPollPanel'
 import ToastBanner from '../components/ToastBanner'
+import SectionLayout from '../components/SectionLayout'
 import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
 import { useNow } from '../hooks/useNow'
@@ -39,12 +40,23 @@ import { bonusToastMessage } from '../utils/bonusPoints'
 import { calledNotification, deferredToastMessage, isLabClassType } from '../utils/labQueue'
 import { pollOpenedToast } from '../utils/polls'
 import { uniqueSubjects } from '../utils/resources'
+import type { NavCategory } from '../utils/sectionNav'
 import {
   buildBuildingPresets,
   findMatchingBuildingPreset,
   generateRandomClujLocation,
   type LocationOverrideState,
 } from '../utils/locationOverride'
+
+/** Shown in place of a panel that needs a running class. */
+function NoActiveClassCard({ title, text }: { title: string; text: string }) {
+  return (
+    <section className="dashboard-card">
+      <h2>{title}</h2>
+      <p className="schedule-empty">{text}</p>
+    </section>
+  )
+}
 
 export default function DashboardPage({
   config,
@@ -266,6 +278,248 @@ export default function DashboardPage({
     })
   }
 
+  const categories: NavCategory[] = [
+    {
+      id: 'today',
+      label: 'Today',
+      sections: [
+        {
+          id: 'today-classes',
+          label: "Today's classes",
+          content: (
+            <section className="dashboard-card">
+              <h2>Today&apos;s classes</h2>
+              <p className="intro">
+                Attendance is tracked automatically from your location while a class is running.
+                There is nothing to press.
+              </p>
+              {scheduleError && (
+                <p className="error-message" role="alert">
+                  {scheduleError.message}
+                </p>
+              )}
+              {visibleHeartbeatError && (
+                <p className="error-message" role="alert">
+                  {visibleHeartbeatError.message}
+                </p>
+              )}
+              {isLoadingSchedule ? (
+                <p className="schedule-empty">Loading your schedule…</p>
+              ) : (
+                !scheduleError && <ScheduleList items={scheduleWithStatus} onOpenDetails={setDetailsItem} />
+              )}
+              <BroadcastFeed items={broadcasts} />
+              {config.optionals.length > 0 && (
+                <div className="selected-courses">
+                  <strong>Selected electives</strong>
+                  <p>{config.optionals.join(', ')}</p>
+                </div>
+              )}
+            </section>
+          ),
+        },
+        {
+          id: 'class-building',
+          label: 'Class building',
+          content: (
+            <section className="dashboard-card map-card">
+              <h2>Class building</h2>
+              <p className="intro">
+                {relevantClass
+                  ? `${relevantClass.subject} — ${relevantClass.building_name}`
+                  : 'Your location compared with the building for your active or upcoming class.'}
+              </p>
+              {relevantClass ? (
+                <>
+                  <MapView
+                    buildingName={relevantClass.building_name}
+                    isOverridden={locationOverride !== null}
+                    targetLat={relevantClass.target_lat}
+                    targetLng={relevantClass.target_lng}
+                    userLat={location?.lat}
+                    userLng={location?.lng}
+                  />
+                  {!location && (
+                    <p className="schedule-empty">
+                      Waiting for your GPS fix during an active class window.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="schedule-empty">
+                  {scheduleError
+                    ? 'Schedule unavailable.'
+                    : isLoadingSchedule
+                      ? 'Loading class building coordinates…'
+                      : 'No scheduled class building to display.'}
+                </p>
+              )}
+            </section>
+          ),
+        },
+        {
+          id: 'commute',
+          label: 'Commute alert',
+          content: <CommuteAlertCard />,
+        },
+      ],
+    },
+    {
+      id: 'class',
+      label: 'Class',
+      sections: [
+        {
+          id: 'lab-queue',
+          label: 'Lab demo queue',
+          content: (
+            <section className="dashboard-card">
+              <h2>Lab demo queue</h2>
+              <StudentLabQueuePanel homeLabs={activeHomeLabs} refreshKey={queueKey} />
+            </section>
+          ),
+        },
+        {
+          id: 'live-poll',
+          label: 'Live poll or quiz',
+          content: activePollClass ? (
+            <section className="dashboard-card">
+              <h2>Live poll or quiz</h2>
+              <StudentPollPanel classId={activePollClass.class_id} refreshKey={pollKey} />
+            </section>
+          ) : (
+            <NoActiveClassCard
+              title="Live poll or quiz"
+              text="Polls and quizzes appear here while one of your classes is running."
+            />
+          ),
+        },
+        {
+          id: 'anonymous-qa',
+          label: 'Anonymous Q&A',
+          content: activePollClass ? (
+            <section className="dashboard-card">
+              <h2>Anonymous Q&amp;A</h2>
+              <QAWallPanel
+                classId={activePollClass.class_id}
+                isStudentPresent={activePollClass.status === 'Present'}
+                role="student"
+                subject={activePollClass.subject}
+              />
+            </section>
+          ) : (
+            <NoActiveClassCard
+              title="Anonymous Q&A"
+              text="Questions open here while one of your classes is running."
+            />
+          ),
+        },
+      ],
+    },
+    {
+      id: 'progress',
+      label: 'Progress',
+      sections: [
+        {
+          id: 'subject-scores',
+          label: 'Subject activity & scores',
+          content: (
+            <section className="dashboard-card">
+              <h2>Subject activity &amp; scores</h2>
+              <p className="intro">Bonus points from in-class activity, counted per subject.</p>
+              <StudentActivityScores refreshKey={activityKey} />
+              <StudentLabProgress refreshKey={activityKey} />
+            </section>
+          ),
+        },
+        {
+          id: 'elective-reviews',
+          label: 'Elective reviews',
+          content: (
+            <section className="dashboard-card">
+              <h2>Elective reviews</h2>
+              <ElectiveReviewsPanel />
+            </section>
+          ),
+        },
+        {
+          id: 'exams',
+          label: 'Exams & retakes',
+          content: (
+            <section className="dashboard-card">
+              <h2>Exams &amp; retakes</h2>
+              <StudentExamTracker />
+            </section>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'campus',
+      label: 'Campus',
+      sections: [
+        {
+          id: 'office-hours',
+          label: 'Office hours',
+          content: (
+            <section className="dashboard-card">
+              <h2>Office hours</h2>
+              <OfficeHoursBookingPanel />
+            </section>
+          ),
+        },
+        {
+          id: 'free-rooms',
+          label: 'Free classrooms',
+          content: <FreeClassroomFinder />,
+        },
+        {
+          id: 'faculty-news',
+          label: 'Faculty news',
+          content: <FacultyNewsFeed />,
+        },
+        {
+          id: 'resources',
+          label: 'Resource library',
+          content: <ResourceLibraryPanel role="student" subjects={uniqueSubjects(schedule)} />,
+        },
+      ],
+    },
+    {
+      id: 'account',
+      label: 'Account',
+      sections: [
+        {
+          id: 'calendar-sync',
+          label: 'Calendar sync',
+          content: (
+            <section className="dashboard-card">
+              <h2>Calendar sync</h2>
+              <CalendarSubscriptionCard role="student" />
+            </section>
+          ),
+        },
+        {
+          id: 'location-override',
+          label: 'Location override',
+          content: (
+            <LocationOverridePanel
+              buildingPresets={buildingPresets}
+              effectiveLocation={location}
+              hasActiveClass={hasActiveClass}
+              lastCheckIn={relevantLastCheckIn}
+              mode={overrideState.mode}
+              onRandomCluj={handleRandomCluj}
+              onSelectBuilding={handleSelectBuilding}
+              onSelectGps={handleSelectGps}
+              relevantClass={relevantClass}
+              selectedBuildingId={selectedBuildingId}
+            />
+          ),
+        },
+      ],
+    },
+  ]
+
   return (
     <main className="dashboard-page">
       <AppHeader group={config.group} onEditConfig={onEditConfig} onLogout={onLogout} />
@@ -273,128 +527,8 @@ export default function DashboardPage({
       {toastMessage && (
         <ToastBanner message={toastMessage} onDismiss={() => setToastMessage(null)} />
       )}
-      <section className="dashboard-card">
-        <h2>Today&apos;s classes</h2>
-        <p className="intro">
-          Attendance is tracked automatically from your location while a class is running.
-          There is nothing to press.
-        </p>
-        {scheduleError && (
-          <p className="error-message" role="alert">
-            {scheduleError.message}
-          </p>
-        )}
-        {visibleHeartbeatError && (
-          <p className="error-message" role="alert">
-            {visibleHeartbeatError.message}
-          </p>
-        )}
-        {isLoadingSchedule ? (
-          <p className="schedule-empty">Loading your schedule…</p>
-        ) : (
-          !scheduleError && <ScheduleList items={scheduleWithStatus} onOpenDetails={setDetailsItem} />
-        )}
-        <BroadcastFeed items={broadcasts} />
-        {config.optionals.length > 0 && (
-          <div className="selected-courses">
-            <strong>Selected electives</strong>
-            <p>{config.optionals.join(', ')}</p>
-          </div>
-        )}
-      </section>
-      <section className="dashboard-card">
-        <h2>Lab demo queue</h2>
-        <StudentLabQueuePanel homeLabs={activeHomeLabs} refreshKey={queueKey} />
-      </section>
-      {activePollClass && (
-        <section className="dashboard-card">
-          <h2>Live poll or quiz</h2>
-          <StudentPollPanel classId={activePollClass.class_id} refreshKey={pollKey} />
-        </section>
-      )}
-      {activePollClass && (
-        <section className="dashboard-card">
-          <h2>Anonymous Q&amp;A</h2>
-          <QAWallPanel
-            classId={activePollClass.class_id}
-            isStudentPresent={activePollClass.status === 'Present'}
-            role="student"
-            subject={activePollClass.subject}
-          />
-        </section>
-      )}
-      <section className="dashboard-card">
-        <h2>Subject activity &amp; scores</h2>
-        <p className="intro">Bonus points from in-class activity, counted per subject.</p>
-        <StudentActivityScores refreshKey={activityKey} />
-        <StudentLabProgress refreshKey={activityKey} />
-      </section>
-      <section className="dashboard-card">
-        <h2>Elective reviews</h2>
-        <ElectiveReviewsPanel />
-      </section>
-      <section className="dashboard-card">
-        <h2>Exams &amp; retakes</h2>
-        <StudentExamTracker />
-      </section>
-      <section className="dashboard-card">
-        <h2>Office hours</h2>
-        <OfficeHoursBookingPanel />
-      </section>
-      <section className="dashboard-card">
-        <h2>Calendar sync</h2>
-        <CalendarSubscriptionCard role="student" />
-      </section>
       <NotificationPermissionBar />
-      <CommuteAlertCard />
-      <LocationOverridePanel
-        buildingPresets={buildingPresets}
-        effectiveLocation={location}
-        hasActiveClass={hasActiveClass}
-        lastCheckIn={relevantLastCheckIn}
-        mode={overrideState.mode}
-        onRandomCluj={handleRandomCluj}
-        onSelectBuilding={handleSelectBuilding}
-        onSelectGps={handleSelectGps}
-        relevantClass={relevantClass}
-        selectedBuildingId={selectedBuildingId}
-      />
-      <section className="dashboard-card map-card">
-        <h2>Class building</h2>
-        <p className="intro">
-          {relevantClass
-            ? `${relevantClass.subject} — ${relevantClass.building_name}`
-            : 'Your location compared with the building for your active or upcoming class.'}
-        </p>
-        {relevantClass ? (
-          <>
-            <MapView
-              buildingName={relevantClass.building_name}
-              isOverridden={locationOverride !== null}
-              targetLat={relevantClass.target_lat}
-              targetLng={relevantClass.target_lng}
-              userLat={location?.lat}
-              userLng={location?.lng}
-            />
-            {!location && (
-              <p className="schedule-empty">
-                Waiting for your GPS fix during an active class window.
-              </p>
-            )}
-          </>
-        ) : (
-          <p className="schedule-empty">
-            {scheduleError
-              ? 'Schedule unavailable.'
-              : isLoadingSchedule
-                ? 'Loading class building coordinates…'
-                : 'No scheduled class building to display.'}
-          </p>
-        )}
-      </section>
-      <ResourceLibraryPanel role="student" subjects={uniqueSubjects(schedule)} />
-      <FreeClassroomFinder />
-      <FacultyNewsFeed />
+      <SectionLayout categories={categories} />
       {detailsItem && (
         <ClassDetailDrawer
           classId={detailsItem.class_id}
