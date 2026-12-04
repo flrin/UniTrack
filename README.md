@@ -66,7 +66,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `UPLOAD_DIR` | Folder for uploaded class materials. It is created on first use and is git-ignored (`backend/uploads/`). | `backend/uploads` |
 | `MAX_UPLOAD_MB` | Largest accepted upload in megabytes. Bigger files get `413`. | `15` |
 | `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links and the keyed digests for poll voters and Q&A upvotes. Set it in any shared deployment. Changing it makes the server forget who has voted on open polls and questions. Without it a random key is used, and links stop working after a restart. | none |
-| `ELECTIVE_REVIEW_MIN_ATTENDANCE` | Regular `Present` classes in an optional course that verify a student for a review. Visiting-lab check-ins do not count. At least 1. | 3 |
+| `ELECTIVE_REVIEW_MIN_ATTENDANCE` | Regular `Present` classes in an optional course that verify a student for a review. Visiting-lab check-ins do not count. At least 1. | 7 |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 
 # PROJECT CONTEXT
@@ -870,7 +870,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 
 ### 18. Elective Reviews & Peer Insights
 
-* **Unlock paths (`resolve_elective_verification`):** a student may review an optional course only after it is verified. Three ways: a teacher verifies them (`POST /api/teacher/electives/verify`), a teacher-recorded completion already exists, or they have at least `ELECTIVE_REVIEW_MIN_ATTENDANCE` (default 3) regular `Present` records in that course on their list. The automatic verification is saved the first time it is earned.
+* **Unlock paths (`resolve_elective_verification`):** a student may review an optional course only after it is verified. Three ways: a teacher verifies them (`POST /api/teacher/electives/verify`), a teacher-recorded completion already exists, or they have at least `ELECTIVE_REVIEW_MIN_ATTENDANCE` (default 7) regular `Present` records in that course on their list. The automatic verification is saved the first time it is earned.
 * **`GET /api/electives/reviews`** (public, no login; `?subject=` optional): one entry per optional course with `review_count`, `avg_workload`, `avg_project_heaviness`, `avg_quality`, `recommend_percent`, `common_exam_formats`, and `reviews` (the newest ten, anonymous). No field identifies a user.
 * **`GET /api/student/electives/eligible`** (student): one item per course the student lists or has completed, with `eligible`, `badge`, `present_count`, `required_count`, and `my_review`. `my_review` is the student's own review only.
 * **`POST /api/student/electives/reviews`** (student, `200`): body `{subject, workload_rating, project_heaviness, quality_rating}` (each 1 to 5), `exam_format` (Written, Oral, Project, Continuous, or Mixed), `would_recommend`, and optional `comment` (max 800) and `reviewer_year_code` (max 10). It creates the one review or edits it. `404` when the subject is not an optional course, `403` until the course is verified.
@@ -945,7 +945,7 @@ Announcements from cs.ubbcluj.ro with per-user read state. Every endpoint takes 
 * **Anonymous Q&A (`QAWallPanel`, student):** A dashboard card for the class running now. The composer always shows "100% Anonymous. Your name is never saved or shown to peers or instructors." It is disabled with a "Check in to class to ask or upvote" note unless the class shows Present. The ▲ pills are upvotes and highlight once you have voted. **Past questions** opens the subject archive, grouped by day.
 * **Anonymous Q&A (`QAWallPanel`, teacher):** Under the poll panel of the selected class. Each question has **Mark answered**, **Pin**, **Write reply**, and **Hide / Remove**. **Show hidden questions** reveals moderated items. No author is shown, and there is no bonus-point control.
 * **Elective reviews in the config form (`StudentConfigForm`, `ElectiveInsight`):** under each optional course, a one-line summary loads before login, for example `★ 4.4/5 · Workload 3/5 · Project 4.5/5 · Project exam · 50% recommend (2 reviews)`. **Read reviews** shows the newest anonymous reviews with their badges, **Attendance-Verified** or **Teacher-Verified**.
-* **Elective reviews (`ElectiveReviewsPanel`):** a dashboard card. Each listed course shows its badge, or its progress ("1/3 regular classes attended…") while it is locked. A verified course has **Write review** or **Edit review**, with 1 to 5 rating pills, the exam format, a recommend box, and an optional comment up to 800 characters.
+* **Elective reviews (`ElectiveReviewsPanel`):** a dashboard card. Each listed course shows its badge, or its progress ("1/7 regular classes attended…") while it is locked. A verified course has **Write review** or **Edit review**, with 1 to 5 rating pills, the exam format, a recommend box, and an optional comment up to 800 characters.
 * **Verify completed elective (`ElectiveVerifyPanel`):** a teacher of an optional course sees it under the selected class. Pick a student from the roster and verify them, which unlocks their review at once.
 
 ## UI/UX & Thematic Guidelines

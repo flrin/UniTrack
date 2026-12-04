@@ -10,7 +10,7 @@ from typing import Iterable, List, Optional, Sequence
 
 EXAM_FORMATS = ("Written", "Oral", "Project", "Continuous", "Mixed")
 REVIEW_MAX_COMMENT = 800
-DEFAULT_MIN_ATTENDANCE = 3
+DEFAULT_MIN_ATTENDANCE = 7
 
 METHOD_ATTENDANCE = "attendance"
 METHOD_TEACHER = "teacher"

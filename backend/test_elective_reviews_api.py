@@ -59,13 +59,13 @@ def _optional_session(session_id, subject, teacher_name, now):
 class ElectiveRulesTests(unittest.TestCase):
     def test_minimum_attendance_comes_from_the_environment(self):
         with patch.dict(os.environ, {"ELECTIVE_REVIEW_MIN_ATTENDANCE": ""}):
-            self.assertEqual(min_attendance(), 3)
+            self.assertEqual(min_attendance(), 7)
         with patch.dict(os.environ, {"ELECTIVE_REVIEW_MIN_ATTENDANCE": "5"}):
             self.assertEqual(min_attendance(), 5)
         with patch.dict(os.environ, {"ELECTIVE_REVIEW_MIN_ATTENDANCE": "0"}):
             self.assertEqual(min_attendance(), 1)
         with patch.dict(os.environ, {"ELECTIVE_REVIEW_MIN_ATTENDANCE": "many"}):
-            self.assertEqual(min_attendance(), 3)
+            self.assertEqual(min_attendance(), 7)
 
     def test_each_verification_path_has_its_badge(self):
         self.assertEqual(badge_for_method("attendance"), "Attendance-Verified")
@@ -86,6 +86,10 @@ class ElectiveRulesTests(unittest.TestCase):
 
 class ElectiveApiBase(unittest.TestCase):
     def setUp(self):
+        # The fixtures have three classes per course, so pin the threshold to three (the default is seven).
+        env = patch.dict(os.environ, {"ELECTIVE_REVIEW_MIN_ATTENDANCE": "3"})
+        env.start()
+        self.addCleanup(env.stop)
         self.engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},
