@@ -57,6 +57,25 @@ function MapCenterUpdater({
   return null
 }
 
+/**
+ * Leaflet measures its container once, when the map is created. A map created inside a hidden
+ * section measures 0×0 and then loads tiles only for that tiny area. Re-measure whenever the
+ * container changes size, so the map fills in when its section is shown.
+ */
+function KeepSizeInSync() {
+  const map = useMap()
+
+  useEffect(() => {
+    map.invalidateSize()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => map.invalidateSize())
+    observer.observe(map.getContainer())
+    return () => observer.disconnect()
+  }, [map])
+
+  return null
+}
+
 export default function MapView({
   targetLat,
   targetLng,
@@ -79,6 +98,7 @@ export default function MapView({
   return (
     <div className="map-view">
       <MapContainer center={targetPosition} zoom={16} scrollWheelZoom={false}>
+        <KeepSizeInSync />
         <MapCenterUpdater
           targetLat={targetLat}
           targetLng={targetLng}

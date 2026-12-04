@@ -3,6 +3,10 @@ import type { RealtimeEnvelope } from '../types/broadcast'
 export const WS_RECONNECT_BASE_MS = 1_000
 export const WS_RECONNECT_MAX_MS = 15_000
 export const WS_PING_INTERVAL_MS = 25_000
+/** A connection open at least this long counts as healthy, so its next drop starts the backoff again. */
+export const WS_STABLE_MS = 10_000
+/** Quick failures in a row before giving up. A server that accepts and drops at once is not retried forever. */
+export const WS_MAX_ATTEMPTS = 12
 /** Backend close codes meaning "this token or subscription is not allowed". Retrying cannot help. */
 const NO_RETRY_CLOSE_CODES: ReadonlySet<number> = new Set([4001, 4003])
 
@@ -101,6 +105,7 @@ export function connectRealtime(options: RealtimeOptions): () => void {
 
   let socket: SocketLike | null = null
   let attempt = 0
+  let openedAt: number | null = null
   let stopped = false
   let reconnectHandle: unknown = null
   let pingHandle: ReturnType<typeof setInterval> | null = null
@@ -120,7 +125,7 @@ export function connectRealtime(options: RealtimeOptions): () => void {
     socket = current
 
     current.onopen = () => {
-      attempt = 0
+      openedAt = Date.now()
       current.send(JSON.stringify({ type: 'auth', token: options.token }))
       stopPing()
       pingHandle = setInterval(() => current.send(JSON.stringify({ type: 'ping' })), WS_PING_INTERVAL_MS)
@@ -141,6 +146,13 @@ export function connectRealtime(options: RealtimeOptions): () => void {
         return
       }
       if (stopped) return
+      // Only a connection that stayed up resets the backoff; a fast open-then-close keeps counting.
+      if (openedAt !== null && Date.now() - openedAt >= WS_STABLE_MS) attempt = 0
+      openedAt = null
+      if (attempt >= WS_MAX_ATTEMPTS) {
+        stopped = true
+        return
+      }
       const delay = nextReconnectDelay(attempt)
       attempt += 1
       reconnectHandle = setTimer(open, delay)

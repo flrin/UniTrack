@@ -120,7 +120,10 @@ async def reject(websocket: WebSocket, code: int, detail: str = "Unauthorized") 
         await websocket.send_json({"type": "error", "detail": detail})
     except Exception:
         pass
-    await websocket.close(code=code)
+    try:
+        await websocket.close(code=code)
+    except Exception:
+        pass  # the client already left, so there is nothing left to close
 
 
 async def answer_control_frames(websocket: WebSocket) -> None:

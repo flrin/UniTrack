@@ -200,6 +200,35 @@ describe('Teacher broadcasts: sockets, service, utilities, and UI', () => {
       disconnect()
     })
 
+    it('gives up after repeated quick failures instead of retrying forever', () => {
+      let pending = null
+      let scheduled = 0
+      const disconnect = wsClient.connectRealtime({
+        url: 'ws://test/ws/session/s1',
+        token: 'tok-1',
+        onMessage: () => {},
+        createSocket: (url) => new FakeSocket(url),
+        setTimer: (callback) => {
+          pending = callback
+          scheduled += 1
+          return scheduled
+        },
+        clearTimer: () => {},
+      })
+      // Each socket opens and closes at once, so the backoff never resets.
+      for (let i = 0; i <= wsClient.WS_MAX_ATTEMPTS; i++) {
+        pending = null
+        const current = FakeSocket.instances.at(-1)
+        current.onopen({})
+        current.onclose({ code: 1006 })
+        if (pending === null) break
+        pending()
+      }
+      assert.equal(scheduled, wsClient.WS_MAX_ATTEMPTS)
+      assert.equal(pending, null, 'no reconnect is scheduled after the last allowed attempt')
+      disconnect()
+    })
+
     it('disconnect cancels a pending reconnect', () => {
       const cleared = []
       const disconnect = wsClient.connectRealtime({
