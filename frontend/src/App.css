@@ -31,6 +31,10 @@ select {
   padding: 32px;
 }
 
+.page-back {
+  margin-bottom: 16px;
+}
+
 /* Entrance for the login pages (role chooser, Student Setup, teacher login card). Runs once when the element mounts. */
 .page-enter {
   animation: page-enter-up 260ms ease-out;

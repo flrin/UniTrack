@@ -21,8 +21,10 @@ type OptionalsLoadState = {
 
 export default function StudentConfigForm({
   onSaved,
+  onBack,
 }: {
   onSaved: (config: StudentConfig) => void
+  onBack: () => void
 }) {
   const [studentToken, setStudentToken] = useState(() => getAuthToken() ?? '')
   const [baseGroup, setBaseGroup] = useState(
@@ -161,6 +163,11 @@ export default function StudentConfigForm({
   return (
     <main className="config-page">
       <section className="config-card page-enter" aria-labelledby="config-title">
+        <div className="page-back">
+          <button className="secondary-button" onClick={onBack} type="button">
+            ← Back
+          </button>
+        </div>
         <div className="eyebrow">Student setup</div>
         <h1 id="config-title">Tell us about your schedule</h1>
         <p className="intro">
