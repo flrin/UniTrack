@@ -5,7 +5,7 @@
   background: rgba(15, 23, 42, 0.35);
   display: flex;
   justify-content: flex-end;
-  /* Above the Teacher View switch and the map controls (z-index up to 1000), so the drawer's close button stays clickable. */
+  /* Above the map controls (z-index up to 1000), so the drawer's close button stays clickable. */
   z-index: 1200;
 }
 

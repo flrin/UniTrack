@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import './App.css'
+import RoleChooser from './components/RoleChooser'
 import StudentConfigForm from './components/StudentConfigForm'
 import DashboardPage from './pages/DashboardPage'
 import TeacherPage from './pages/TeacherPage'
@@ -10,6 +11,8 @@ import type { StudentConfig } from './types/student'
 function App() {
   const [isTeacherView, setIsTeacherView] = useState(isTeacherViewLocation)
   const [config, setConfig] = useState<StudentConfig | null>(getSavedStudentConfig)
+  // Nobody logged in (first visit, or after logout): ask who the person is before a login page.
+  const [showChooser, setShowChooser] = useState<boolean>(() => config === null)
 
   useEffect(() => {
     const handlePopState = () => {
@@ -40,40 +43,37 @@ function App() {
   const handleLogout = () => {
     clearStudentConfig()
     setConfig(null)
+    setShowChooser(true)
+    navigateToStudent()
+  }
+
+  // Teacher logout keeps any student session, so choosing student afterwards opens the saved dashboard.
+  const handleTeacherLogout = () => {
+    setShowChooser(true)
     navigateToStudent()
   }
 
   if (isTeacherView) {
+    return <TeacherPage onLogout={handleTeacherLogout} />
+  }
+
+  if (showChooser) {
     return (
-      <TeacherPage
-        onLogout={navigateToStudent}
-        onSwitchToStudent={navigateToStudent}
+      <RoleChooser
+        onChooseStudent={() => setShowChooser(false)}
+        onChooseTeacher={navigateToTeacher}
       />
     )
   }
 
-  return (
-    <div>
-      <div style={{ position: 'fixed', top: 12, right: 12, zIndex: 1000 }}>
-        <button
-          className="secondary-button"
-          onClick={navigateToTeacher}
-          type="button"
-          style={{ background: '#fff', boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}
-        >
-          Teacher View →
-        </button>
-      </div>
-      {config ? (
-        <DashboardPage
-          config={config}
-          onEditConfig={() => setConfig(null)}
-          onLogout={handleLogout}
-        />
-      ) : (
-        <StudentConfigForm onSaved={setConfig} />
-      )}
-    </div>
+  return config ? (
+    <DashboardPage
+      config={config}
+      onEditConfig={() => setConfig(null)}
+      onLogout={handleLogout}
+    />
+  ) : (
+    <StudentConfigForm onSaved={setConfig} />
   )
 }
 
