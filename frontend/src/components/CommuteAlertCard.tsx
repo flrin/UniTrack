@@ -59,7 +59,6 @@ export function CommuteAlertView({ loaded, error, totalLegs, active }: CommuteAl
           </div>
           <div className="commute-connector">
             <div className="commute-connector-row">
-              <span aria-hidden="true" className="commute-arrow">↓</span>
               <span className="commute-meta">
                 {formatTravelSummary(leg)} · {formatLeaveByLabel(leg)}
               </span>
