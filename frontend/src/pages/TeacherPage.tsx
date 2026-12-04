@@ -31,7 +31,6 @@ import type { NavCategory } from '../utils/sectionNav'
 
 interface Props {
   onLogout: () => void
-  onSwitchToStudent?: () => void
 }
 
 function findInitialClassId(items: TeacherClass[]): string {
@@ -49,7 +48,7 @@ function NoteCard({ title, text }: { title: string; text: string }) {
   )
 }
 
-export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
+export default function TeacherPage({ onLogout }: Props) {
   const [classes, setClasses] = useState<TeacherClass[]>([])
   const [selectedId, setSelectedId] = useState<string>('')
   const [isLoading, setIsLoading] = useState<boolean>(true)
@@ -343,11 +342,6 @@ export default function TeacherPage({ onLogout, onSwitchToStudent }: Props) {
           <p>Select the class you are teaching now.</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          {onSwitchToStudent && (
-            <button className="secondary-button" onClick={onSwitchToStudent} type="button">
-              ← Student View
-            </button>
-          )}
           <button className="secondary-button" onClick={handleLogout} type="button">
             Logout
           </button>
