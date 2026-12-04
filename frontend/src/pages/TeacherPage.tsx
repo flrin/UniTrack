@@ -19,7 +19,7 @@ import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
 import TeamsChannelBadge from '../components/TeamsChannelBadge'
 import SectionLayout from '../components/SectionLayout'
 import { useRosterPolling } from '../hooks/useRosterPolling'
-import { clearAuthToken, getAuthToken, saveAuthToken } from '../services/apiClient'
+import { clearAuthToken } from '../services/apiClient'
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
 import type { TeacherClass } from '../types/teacher'
 import { findCurrentClass } from '../utils/scheduleTime'
@@ -53,12 +53,9 @@ export default function TeacherPage({ onLogout }: Props) {
   const [selectedId, setSelectedId] = useState<string>('')
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
-  const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken() ?? '')
   const [fetchTrigger, setFetchTrigger] = useState<number>(0)
   const [materialsOpen, setMaterialsOpen] = useState<boolean>(false)
   const [activityKey, setActivityKey] = useState<number>(0)
-  // Bumped on connect so child panels mount again and read the new token.
-  const [authVersion, setAuthVersion] = useState<number>(0)
 
   useEffect(() => {
     let active = true
@@ -118,23 +115,6 @@ export default function TeacherPage({ onLogout }: Props) {
   const handleActivityChanged = () => {
     void students.refresh()
     setActivityKey((prev) => prev + 1)
-  }
-
-  const handleConnectTeacher = async (tokenToUse: string) => {
-    const trimmed = tokenToUse.trim()
-    if (!trimmed) return
-    // Check the ID before saving it, so a student's ID is never stored as the teacher token.
-    try {
-      await getTeacherClasses(trimmed)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      return
-    }
-    saveAuthToken(trimmed)
-    setTokenInput(trimmed)
-    setError(null)
-    setAuthVersion((prev) => prev + 1)
-    setFetchTrigger((prev) => prev + 1)
   }
 
   const isCourse =
@@ -334,7 +314,7 @@ export default function TeacherPage({ onLogout }: Props) {
   ]
 
   return (
-    <main className="dashboard-page" key={authVersion}>
+    <main className="dashboard-page">
       <header className="dashboard-header">
         <div>
           <div className="eyebrow">UniTrack</div>
@@ -347,54 +327,6 @@ export default function TeacherPage({ onLogout }: Props) {
           </button>
         </div>
       </header>
-
-      {(!getAuthToken() || error) && (
-        <section className="dashboard-card page-enter" style={{ marginBottom: 24 }}>
-          <h2>Teacher Authentication</h2>
-          <p className="intro">
-            Enter your Teacher UUID token to load your classes and view the live student roster.
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void handleConnectTeacher(tokenInput)
-            }}
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}
-          >
-            <input
-              type="text"
-              placeholder="Enter your teacher ID token"
-              value={tokenInput}
-              onChange={(e) => {
-                setTokenInput(e.target.value)
-                if (error) setError(null)
-              }}
-              style={{
-                padding: '10px 14px',
-                borderRadius: 8,
-                border: '1px solid #cbd5e1',
-                fontSize: 14,
-              }}
-            />
-            <button
-              type="submit"
-              disabled={!tokenInput.trim()}
-              style={{
-                background: tokenInput.trim() ? '#0ea5e9' : '#94a3b8',
-                color: '#fff',
-                border: 'none',
-                borderRadius: 8,
-                padding: '10px 16px',
-                fontWeight: 600,
-                cursor: tokenInput.trim() ? 'pointer' : 'not-allowed',
-                alignSelf: 'flex-start',
-              }}
-            >
-              Connect as Teacher
-            </button>
-          </form>
-        </section>
-      )}
 
       <section className="dashboard-card">
         <h2>Schedule</h2>
