@@ -23,6 +23,7 @@
 }
 
 .section-sidebar-sublist {
+  animation: section-sidebar-sub-in 180ms ease-out;
   border-left: 2px solid #e0f2fe;
   margin: 4px 0 8px;
   padding-left: 12px;
@@ -38,6 +39,10 @@
   font-weight: 600;
   padding: 10px 12px;
   text-align: left;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
   width: 100%;
 }
 
@@ -63,6 +68,46 @@
 
 .section-panel > * + * {
   margin-top: 24px;
+}
+
+/* Runs each time a section is shown: the hidden attribute is removed, so the animation restarts. */
+.section-panel:not([hidden]) {
+  animation: section-panel-in 220ms ease-out;
+}
+
+@keyframes section-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes section-sidebar-sub-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-panel:not([hidden]),
+  .section-sidebar-sublist {
+    animation: none;
+  }
+
+  .section-sidebar-button {
+    transition: none;
+  }
 }
 
 /* Phones: the categories become a wrapping row above the content; a category's sections wrap onto their own line below it. */
