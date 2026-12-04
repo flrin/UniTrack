@@ -349,7 +349,7 @@ export default function TeacherPage({ onLogout }: Props) {
       </header>
 
       {(!getAuthToken() || error) && (
-        <section className="dashboard-card" style={{ marginBottom: 24 }}>
+        <section className="dashboard-card page-enter" style={{ marginBottom: 24 }}>
           <h2>Teacher Authentication</h2>
           <p className="intro">
             Enter your Teacher UUID token to load your classes and view the live student roster.

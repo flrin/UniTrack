@@ -9,7 +9,7 @@ interface Props {
 export default function RoleChooser({ onChooseStudent, onChooseTeacher }: Props) {
   return (
     <main className="config-page">
-      <section className="config-card role-chooser">
+      <section className="config-card role-chooser page-enter">
         <div className="eyebrow">UniTrack</div>
         <h1>Who are you?</h1>
         <p className="intro">Choose your role to sign in.</p>
