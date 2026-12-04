@@ -364,6 +364,29 @@ class TestStudentApi(unittest.TestCase):
         self.assertEqual(left_early_resp.status_code, 200)
         self.assertEqual(left_early_resp.json()["status"], "Left Early")
 
+    def test_background_checkin_accepts_the_plugin_body(self):
+        # The native plugin posts the location as its `coords` object, with the class in params.
+        resp = self.client.post(
+            "/api/student/background-checkin",
+            headers={"Authorization": "Bearer student-1"},
+            json={
+                "class_id": "cls-sub",
+                "coords": {"latitude": 46.5743, "longitude": 23.7841},
+                "timestamp": "2026-12-04T09:00:00Z",
+                "uuid": "plugin-sample",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "Present")
+
+    def test_background_checkin_rejects_flat_coordinates(self):
+        resp = self.client.post(
+            "/api/student/background-checkin",
+            headers={"Authorization": "Bearer student-1"},
+            json={"class_id": "cls-sub", "user_lat": 46.5743, "user_lng": 23.7841},
+        )
+        self.assertEqual(resp.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

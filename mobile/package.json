@@ -1,0 +1,30 @@
+{
+  "name": "unitrack-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Native iOS and Android shells for the UniTrack student app (Capacitor).",
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "open:android": "cap open android",
+    "open:ios": "cap open ios"
+  },
+  "dependencies": {
+    "@aparajita/capacitor-secure-storage": "^8.0.1",
+    "@capacitor/android": "^8.3.7",
+    "@capacitor/app": "^8.0.0",
+    "@capacitor/browser": "^8.0.0",
+    "@capacitor/core": "^8.3.7",
+    "@capacitor/dialog": "^8.0.1",
+    "@capacitor/filesystem": "^8.0.0",
+    "@capacitor/ios": "^8.3.7",
+    "@capacitor/local-notifications": "^8.0.0",
+    "@capacitor/preferences": "^8.0.0",
+    "@capacitor/share": "^8.0.0",
+    "@transistorsoft/capacitor-background-geolocation": "^9.8.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.3.7",
+    "typescript": "^7.0.2"
+  }
+}

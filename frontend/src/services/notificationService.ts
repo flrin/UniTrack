@@ -1,3 +1,4 @@
+import { isNativeApp } from '../platform/native'
 import type { CommuteLeg } from '../types/commute'
 import { campusDateKey } from '../utils/commute'
 
@@ -34,19 +35,65 @@ function defaultStorage(): TagStorage {
   return memoryStorage
 }
 
+// Native apps have no Notification API. Their permission is loaded by initNativeNotifications()
+// and kept here, so the permission checks stay synchronous.
+let nativePermission: NotificationPermissionState = 'default'
+
+function toPermissionState(display: string): NotificationPermissionState {
+  if (display === 'granted') return 'granted'
+  return display === 'denied' ? 'denied' : 'default'
+}
+
+/** Native apps only: reads the current local-notification permission. Call once at startup. */
+export async function initNativeNotifications(): Promise<void> {
+  if (!isNativeApp()) return
+  const { LocalNotifications } = await import('@capacitor/local-notifications')
+  nativePermission = toPermissionState((await LocalNotifications.checkPermissions()).display)
+}
+
 export function getNotificationPermission(): NotificationPermissionState {
+  if (isNativeApp()) return nativePermission
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
   return window.Notification.permission
 }
 
 export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
+  if (isNativeApp()) {
+    const { LocalNotifications } = await import('@capacitor/local-notifications')
+    nativePermission = toPermissionState((await LocalNotifications.requestPermissions()).display)
+    return nativePermission
+  }
   if (getNotificationPermission() === 'unsupported') return 'unsupported'
   return window.Notification.requestPermission()
 }
 
-/** Shows a browser notification when permission is granted. Returns whether one was shown. */
+/** A stable positive 31-bit id for a native notification, derived from its tag. */
+function nativeNotificationId(tag: string): number {
+  let hash = 5381
+  for (let index = 0; index < tag.length; index += 1) {
+    hash = (hash * 33) ^ tag.charCodeAt(index)
+  }
+  return (hash >>> 0) & 0x7fffffff
+}
+
+/** Shows a notification when permission is granted. Returns whether one was shown. */
 export function sendBrowserNotification(title: string, options: { body: string; tag: string }): boolean {
   if (getNotificationPermission() !== 'granted') return false
+  if (isNativeApp()) {
+    void import('@capacitor/local-notifications').then(({ LocalNotifications }) =>
+      LocalNotifications.schedule({
+        notifications: [
+          {
+            id: nativeNotificationId(options.tag),
+            title,
+            body: options.body,
+            schedule: { at: new Date(Date.now() + 100) },
+          },
+        ],
+      }),
+    )
+    return true
+  }
   new window.Notification(title, { body: options.body, tag: options.tag })
   return true
 }

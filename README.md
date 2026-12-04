@@ -16,6 +16,22 @@ npm run dev
   npm run build
   ```
 
+### Mobile apps (Capacitor)
+
+The student app is the frontend build wrapped in Capacitor (`mobile/`, with `mobile/android` and `mobile/ios`). Teacher views stay on the web.
+
+```Shell
+cd mobile
+npm install
+$env:UNITRACK_API_URL = "https://your-api.example.org"   # Windows PowerShell
+npm run sync        # builds the frontend with VITE_API_BASE_URL set, then runs `cap sync`
+npm run open:android
+```
+
+* Android emulator against a local backend: set `UNITRACK_API_URL=http://10.0.2.2:8000` and `UNITRACK_ALLOW_HTTP=1`. Plain HTTP is accepted only with that flag, and the debug build allows cleartext traffic. Release builds never do.
+* iOS needs macOS for CocoaPods and `xcodebuild`. On Windows, use the `iOS build` workflow (`.github/workflows/ios-build.yml`), which builds for the simulator on a macOS runner. Open `mobile/ios/App/App.xcworkspace` on a Mac to run it.
+* Background attendance uses `@transistorsoft/capacitor-background-geolocation`. It is free for development. Release builds need a Transistorsoft licence.
+
 ### Backend
 
 ```Shell
@@ -68,6 +84,7 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `UNITRACK_HMAC_SECRET` | Key that signs the 5-minute download links and the keyed digests for poll voters and Q&A upvotes. Set it in any shared deployment. Changing it makes the server forget who has voted on open polls and questions. Without it a random key is used, and links stop working after a restart. | none |
 | `ELECTIVE_REVIEW_MIN_ATTENDANCE` | Regular `Present` classes in an optional course that verify a student for a review. Visiting-lab check-ins do not count. At least 1. | 7 |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
+| `UNITRACK_CORS_ORIGINS` | Extra comma-separated origins allowed to call the API from a browser or app WebView (for example `http://192.168.1.20:5173`). `capacitor://localhost`, `https://localhost`, `http://localhost:5173` and `http://127.0.0.1:5173` are always allowed | *None* (the built-in origins only) |
 
 # PROJECT CONTEXT
 **Read this entire document before generating code. Do not hallucinate API endpoints, data models, or tech stack choices. Stick strictly to the architecture, schemas, and contracts defined below.**
@@ -77,7 +94,7 @@ A role-based web application for automated university attendance using HTML5 Geo
 *   **Data Sourcing:** The backend scrapes static university HTML schedules dynamically by academic year, semester, and specialization/year code, and extracts optional courses from PDFs linked on the faculty website.
 *   **Student Configuration:** Students authenticate with their user UUID (`Authorization: Bearer <token>`), enter a 3- or 4-digit base group (e.g., `933` or `1021`) + semi-group (`1` or `2`), and pick from optional courses loaded dynamically from the backend once a valid group is entered.
 *   **Tracking Architecture:** We use an **autonomous 60-second Heartbeat strategy** via browser GPS, sharing each GPS fix with the dashboard map while a class window is active. 
-*   **Known Constraint:** iOS/Android kill background JS execution. Students must keep the tab open and the screen awake.
+*   **Known Constraint:** On the web, iOS/Android kill background JS execution, so students must keep the tab open and the screen awake. The native student app (`mobile/`) is the exception: during a class window it uses native background location to post check-ins while the phone is locked. That needs the "Always" location permission, and tracking stops when no class is active. Store review justification: location is read only to confirm attendance in a scheduled class.
 *   **Timeline:** 14-day sprint. Speed, simplicity, and strict separation of concerns are mandatory.
 
 ## Tech Stack
@@ -971,7 +988,7 @@ All frontend components must strictly adhere to a unified "Clean Light Blue" des
 ## AI Development Directives
 
 1. **Parallel Execution:** Frontend components MUST be built using mock JSON objects based on the API Contracts above before wiring up the real HTTP fetches.
-2. **No Extraneous Features:** Do not write code for background location tracking plugins, GPS spoofing prevention, or advanced caching. Follow the MVP scope exactly.
+2. **No Extraneous Features:** Do not write code for GPS spoofing prevention or advanced caching. Background location is allowed only in the native student app (`mobile/`), through the Transistorsoft plugin, and only while a class window is active (`frontend/src/services/backgroundAttendance.ts`). Teacher views stay web-only. Follow the MVP scope exactly.
 3. **Automated Heartbeat Logic (Critical):** There are NO "Check In" or "Start Class" buttons on the student UI. The frontend must automatically check the current device time against the schedule and send the geolocation heartbeat at a fixed 60-second cadence when a student is currently in an active class window.
 4. **UX Constraints:** The student UI MUST include a permanent, highly visible warning advising them NOT to lock their screen or close the tab while the class is active.
 5. **Exams Stay Out of Attendance (feature 13):** Exam and retake data never feeds the heartbeat, check-in, or `AttendanceRecord`s. Do not add exam checks to `useAttendanceHeartbeat`, to the attendance schedule, or to the presence rule.

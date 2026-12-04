@@ -1,3 +1,4 @@
+import { openExternal } from '../platform/external'
 import { buildApiUrl, getAuthToken, readErrorDetail } from './apiClient'
 import type {
   LabQueueSnapshot,
@@ -277,5 +278,5 @@ export async function openQueueAttachment(fileId: string, options: RequestOption
   )
   const url = isRecord(raw) ? raw.url : undefined
   if (typeof url !== 'string') throw new Error('Malformed download response from server.')
-  window.open(buildApiUrl(url), '_blank', 'noopener,noreferrer')
+  await openExternal(buildApiUrl(url))
 }

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useNow } from '../hooks/useNow'
 import { useWebSocket } from '../hooks/useWebSocket'
+import { confirmAction } from '../platform/dialogs'
+import { openExternal } from '../platform/external'
 import { buildApiUrl } from '../services/apiClient'
 import { sendBrowserNotification } from '../services/notificationService'
 import {
@@ -141,7 +143,7 @@ export default function OfficeHoursBookingPanel({ refreshKey = 0 }: Props) {
   }
 
   const handleCancel = async (booking: OfficeHourBooking) => {
-    if (!window.confirm('Cancel this consultation? The slot becomes free for others.')) return
+    if (!(await confirmAction('Cancel this consultation? The slot becomes free for others.'))) return
     setBusy(true)
     setError(null)
     setMessage(null)
@@ -160,7 +162,7 @@ export default function OfficeHoursBookingPanel({ refreshKey = 0 }: Props) {
     setError(null)
     try {
       const url = await requestInviteLink(booking.id)
-      window.open(buildApiUrl(url), '_blank', 'noopener')
+      await openExternal(buildApiUrl(url))
     } catch (err: unknown) {
       setError(errorText(err))
     }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { deleteResource, openResourceFile, setResourceVerification } from '../services/resourceService'
+import { confirmAction } from '../platform/dialogs'
 import type { CourseResource, StoredFile } from '../types/resources'
 
 function errorMessage(err: unknown): string {
@@ -39,11 +40,11 @@ export function useResourceActions(onChanged: () => void) {
       runChange(item, () =>
         setResourceVerification(item.id, { is_teacher_verified: item.is_teacher_verified, is_pinned: pinned }),
       ),
-    remove: (item: CourseResource) => {
-      if (!window.confirm(`Delete "${item.title}"? Its file is removed too unless another item uses it.`)) {
-        return Promise.resolve()
+    remove: async (item: CourseResource) => {
+      if (!(await confirmAction(`Delete "${item.title}"? Its file is removed too unless another item uses it.`))) {
+        return
       }
-      return runChange(item, () => deleteResource(item.id))
+      await runChange(item, () => deleteResource(item.id))
     },
   }
 }

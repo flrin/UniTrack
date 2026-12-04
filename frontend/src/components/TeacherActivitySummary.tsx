@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getBonusPointSummary } from '../services/bonusPointService'
+import { saveFile } from '../platform/files'
 import type { BonusPointSummaryRow } from '../types/bonusPoints'
 import { CLASS_TYPE_FILTERS, buildActivityCsv } from '../utils/bonusPoints'
 import './BonusPoints.css'
@@ -55,15 +56,12 @@ export default function TeacherActivitySummary({ subjects, refreshKey = 0 }: Pro
   }, [activeSubject, classType, refreshKey])
 
   const handleExport = () => {
-    const blob = new Blob([buildActivityCsv(rows)], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `activity-${fileSlug(activeSubject)}${classType ? `-${fileSlug(classType)}` : ''}.csv`
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
+    // The native share sheet rejects when the user dismisses it, so that rejection is ignored.
+    saveFile({
+      filename: `activity-${fileSlug(activeSubject)}${classType ? `-${fileSlug(classType)}` : ''}.csv`,
+      mimeType: 'text/csv;charset=utf-8',
+      content: buildActivityCsv(rows),
+    }).catch(() => {})
   }
 
   return (

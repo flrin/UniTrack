@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNow } from '../hooks/useNow'
 import { useWebSocket } from '../hooks/useWebSocket'
+import { confirmAction } from '../platform/dialogs'
+import { openExternal } from '../platform/external'
 import { buildApiUrl } from '../services/apiClient'
 import { sendBrowserNotification } from '../services/notificationService'
 import { getAllClassrooms } from '../services/roomService'
@@ -112,7 +114,7 @@ export default function TeacherOfficeHoursPanel({ refreshKey = 0 }: Props) {
   }
 
   const handlePause = async (rule: OfficeHourRule) => {
-    if (!window.confirm('Pause this block? Its open slots disappear. Booked consultations stay.')) return
+    if (!(await confirmAction('Pause this block? Its open slots disappear. Booked consultations stay.'))) return
     setBusy(true)
     setError(null)
     setMessage(null)
@@ -151,7 +153,7 @@ export default function TeacherOfficeHoursPanel({ refreshKey = 0 }: Props) {
     setError(null)
     try {
       const url = await requestInviteLink(booking.id)
-      window.open(buildApiUrl(url), '_blank', 'noopener')
+      await openExternal(buildApiUrl(url))
     } catch (err: unknown) {
       setError(errorText(err))
     }

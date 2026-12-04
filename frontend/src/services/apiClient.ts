@@ -1,4 +1,6 @@
+import { isNativeApp } from '../platform/native'
 import type { AttendanceStatus } from '../types/roster'
+import { readValue, removeValue, writeValue } from './keyValueStore'
 
 // TODO: replace with a real JWT once login exists. FastAPI currently treats
 // the raw Bearer token value as the user's UUID.
@@ -14,8 +16,12 @@ const AUTH_TOKEN_STORAGE_KEYS: Record<AuthRole, string> = {
 }
 export const AUTH_TOKEN_STORAGE_KEY = AUTH_TOKEN_STORAGE_KEYS.student
 
-/** True on the teacher page: /teacher, #teacher, ?view=teacher or ?role=teacher (the same rule App routes by). */
+/**
+ * True on the teacher page: /teacher, #teacher, ?view=teacher or ?role=teacher (the same rule App routes by).
+ * The native apps are student-only, so they never show the teacher page.
+ */
 export function isTeacherViewLocation(): boolean {
+  if (isNativeApp()) return false
   if (typeof window === 'undefined' || !window.location) return false
   const { pathname = '', hash = '', search = '' } = window.location
   const params = new URLSearchParams(search)
@@ -46,25 +52,22 @@ export class MissingCredentialsError extends Error {
 }
 
 export function getAuthToken(): string | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null
-  const raw = window.localStorage.getItem(activeStorageKey())
+  const raw = readValue(activeStorageKey())
   const trimmed = raw?.trim()
   return trimmed ? trimmed : null
 }
 
 export function saveAuthToken(token: string): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
   const trimmed = token.trim()
   if (trimmed) {
-    window.localStorage.setItem(activeStorageKey(), trimmed)
+    writeValue(activeStorageKey(), trimmed)
   } else {
-    window.localStorage.removeItem(activeStorageKey())
+    removeValue(activeStorageKey())
   }
 }
 
 export function clearAuthToken(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
-  window.localStorage.removeItem(activeStorageKey())
+  removeValue(activeStorageKey())
 }
 
 export function requireAuthToken(explicitToken?: string): string {
