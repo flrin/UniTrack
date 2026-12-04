@@ -7,7 +7,6 @@ import {
   buildMapsLink,
   evaluateCommuteState,
   formatLeaveByLabel,
-  formatRoute,
   formatTightWarning,
   formatTravelSummary,
   minutesUntilLeave,
@@ -51,13 +50,32 @@ export function CommuteAlertView({ loaded, error, totalLegs, active }: CommuteAl
     <ul className="commute-list">
       {active.map(({ leg, state, minutesToLeave }) => (
         <li className={`commute-item commute-item--${state}`} key={`${leg.from_class_id}->${leg.to_class_id}`}>
-          <div className="commute-route">{formatRoute(leg)}</div>
-          <div className="commute-meta">
-            {formatTravelSummary(leg)} · {formatLeaveByLabel(leg)}
+          <div className="commute-stop">
+            <span className="commute-stop-label">From</span>
+            <span className="commute-stop-name">
+              {leg.from_building}
+              {leg.from_room ? ` · ${leg.from_room}` : ''}
+            </span>
           </div>
-          {leg.tight_connection && (
-            <span className="commute-pill commute-pill--tight">{formatTightWarning(leg)}</span>
-          )}
+          <div className="commute-connector">
+            <div className="commute-connector-row">
+              <span aria-hidden="true" className="commute-arrow">↓</span>
+              <span className="commute-meta">
+                {formatTravelSummary(leg)} · {formatLeaveByLabel(leg)}
+              </span>
+            </div>
+            {leg.tight_connection && (
+              <span className="commute-pill commute-pill--tight">{formatTightWarning(leg)}</span>
+            )}
+          </div>
+          <div className="commute-stop">
+            <span className="commute-stop-label">To</span>
+            <span className="commute-stop-name">
+              {leg.to_building}
+              {leg.to_room ? ` · ${leg.to_room}` : ''}
+            </span>
+            <span className="commute-stop-subject">{leg.to_subject}</span>
+          </div>
           {state === 'heads_up' && (
             <p className="commute-banner commute-banner--warn">
               Get ready to leave in {minutesToLeave} min

@@ -24,9 +24,55 @@
   background: #fff1f2;
 }
 
-.commute-route {
-  color: #1e293b;
+/* Two compact stop panels, one above the other, joined by an arrow in the middle. */
+.commute-stop {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+
+.commute-stop-label {
+  color: #64748b;
+  font-size: 0.72rem;
   font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.commute-stop-name {
+  color: #1e293b;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.commute-stop-subject {
+  color: #475569;
+  font-size: 0.85rem;
+}
+
+.commute-connector {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+}
+
+.commute-connector-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  justify-content: center;
+}
+
+.commute-arrow {
+  color: #94a3b8;
+  font-size: 1.1rem;
+  line-height: 1;
 }
 
 .commute-meta {
@@ -39,6 +85,10 @@
   font-size: 0.8rem;
   justify-self: start;
   padding: 2px 10px;
+}
+
+.commute-connector .commute-pill {
+  justify-self: center;
 }
 
 .commute-pill--tight {
