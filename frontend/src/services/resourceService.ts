@@ -1,3 +1,4 @@
+import { openExternal } from '../platform/external'
 import { buildApiUrl, getAuthToken, readErrorDetail } from './apiClient'
 import type {
   CourseResource,
@@ -167,7 +168,7 @@ export async function openResourceFile(file: StoredFile, options: RequestOptions
   )
   const url = (raw as { url?: unknown }).url
   if (typeof url !== 'string') throw new Error('Malformed download response from server.')
-  window.open(buildApiUrl(url), '_blank', 'noopener,noreferrer')
+  await openExternal(buildApiUrl(url))
 }
 
 export async function setResourceVerification(

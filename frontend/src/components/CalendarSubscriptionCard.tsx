@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { confirmAction } from '../platform/dialogs'
+import { saveFile } from '../platform/files'
+import { isNativeApp } from '../platform/native'
 import { fetchCalendarSnapshot, getCalendarSubscription, rotateCalendarSubscription } from '../services/calendarFeedService'
 import type { CalendarRole, CalendarSubscription } from '../types/calendarFeed'
 import './CalendarSubscriptionCard.css'
@@ -28,10 +31,21 @@ interface ViewProps {
   onCopy: () => void
   onDownload: () => void
   onRegenerate: () => void
+  /** webcal:// only works where a calendar app is registered, so the native apps hide it. */
+  showSubscribeLink?: boolean
 }
 
 /** The link, its actions, and what the feed carries. Renders from props only, so it works without effects. */
-export function CalendarSubscriptionView({ subscription, role, busy, notice, onCopy, onDownload, onRegenerate }: ViewProps) {
+export function CalendarSubscriptionView({
+  subscription,
+  role,
+  busy,
+  notice,
+  onCopy,
+  onDownload,
+  onRegenerate,
+  showSubscribeLink = true,
+}: ViewProps) {
   return (
     <div className="calendar-feed">
       <p className="calendar-feed-note">
@@ -51,9 +65,11 @@ export function CalendarSubscriptionView({ subscription, role, busy, notice, onC
         <button type="button" onClick={onCopy} disabled={busy}>
           Copy feed URL
         </button>
-        <a className="calendar-feed-subscribe" href={subscription.webcalUrl}>
-          Subscribe via calendar app (webcal://)
-        </a>
+        {showSubscribeLink ? (
+          <a className="calendar-feed-subscribe" href={subscription.webcalUrl}>
+            Subscribe via calendar app (webcal://)
+          </a>
+        ) : null}
         <button type="button" onClick={onDownload} disabled={busy}>
           Download .ics snapshot
         </button>
@@ -114,14 +130,7 @@ export default function CalendarSubscriptionCard({ role }: { role: CalendarRole 
     setNotice(null)
     try {
       const blob = await fetchCalendarSnapshot(subscription.feedUrl)
-      const objectUrl = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = objectUrl
-      link.download = SNAPSHOT_FILENAME
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(objectUrl)
+      await saveFile({ filename: SNAPSHOT_FILENAME, mimeType: 'text/calendar', content: blob })
       setNotice('Snapshot downloaded.')
     } catch (err) {
       setNotice(errorText(err))
@@ -131,7 +140,7 @@ export default function CalendarSubscriptionCard({ role }: { role: CalendarRole 
   }
 
   async function regenerateLink() {
-    if (!window.confirm(REGENERATE_CONFIRMATION)) return
+    if (!(await confirmAction(REGENERATE_CONFIRMATION))) return
     setBusy(true)
     setNotice(null)
     try {
@@ -156,6 +165,7 @@ export default function CalendarSubscriptionCard({ role }: { role: CalendarRole 
       onCopy={() => void copyFeedUrl()}
       onDownload={() => void downloadSnapshot()}
       onRegenerate={() => void regenerateLink()}
+      showSubscribeLink={!isNativeApp()}
     />
   )
 }

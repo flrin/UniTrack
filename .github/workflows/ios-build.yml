@@ -1,0 +1,63 @@
+name: iOS build
+
+# Builds the student app for the iOS simulator on a macOS runner. CocoaPods and xcodebuild need macOS,
+# so the Windows development machine cannot run this step. macOS minutes cost more than Linux minutes,
+# so the job runs only on demand and on pull requests that touch the mobile or frontend code.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'frontend/**'
+      - '.github/workflows/ios-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator-build:
+    runs-on: macos-latest
+    env:
+      # Set the repository variable UNITRACK_API_URL to the real API origin. The fallback only proves that the build compiles.
+      UNITRACK_API_URL: ${{ vars.UNITRACK_API_URL || 'https://unitrack.example.org' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            mobile/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        # Same flag as the README: an existing typescript-eslint peer conflict blocks a plain install.
+        run: npm ci --legacy-peer-deps
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build the web bundle and sync the native projects
+        working-directory: mobile
+        run: npm run sync
+
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/ios/App
+        run: pod install
+
+      - name: Build for the iOS simulator
+        working-directory: mobile/ios/App
+        run: |
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createExam, deleteExam, listTeacherExams, updateExam } from '../services/examService'
+import { confirmAction } from '../platform/dialogs'
 import { getAllClassrooms } from '../services/roomService'
 import type { ExamDraft, ExamItem, SeatSplit } from '../types/exam'
 import type { ClassroomItem } from '../types/rooms'
@@ -101,7 +102,7 @@ export default function TeacherExamManager({ subjects }: Props) {
   }
 
   const handleDelete = async (exam: ExamItem) => {
-    if (!window.confirm(`Delete the ${exam.examType} for ${exam.subject}? Students lose it straight away.`)) return
+    if (!(await confirmAction(`Delete the ${exam.examType} for ${exam.subject}? Students lose it straight away.`))) return
     setBusy(true)
     setError(null)
     setMessage(null)

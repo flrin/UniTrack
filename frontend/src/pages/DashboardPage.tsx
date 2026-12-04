@@ -25,6 +25,7 @@ import WarningBanner from '../components/WarningBanner'
 import { useAttendanceHeartbeat } from '../hooks/useAttendanceHeartbeat'
 import { useNow } from '../hooks/useNow'
 import { useWebSocket } from '../hooks/useWebSocket'
+import { isNativeApp } from '../platform/native'
 import { getStudentBroadcasts, parseBroadcastItem } from '../services/broadcastService'
 import { parseBonusAwardedEvent } from '../services/bonusPointService'
 import { parseDeferredTicketId, parseQueueCalledEvent } from '../services/labQueueService'
@@ -498,7 +499,8 @@ export default function DashboardPage({
             </section>
           ),
         },
-        {
+        // The native apps always report device GPS, so the override tab is web-only.
+        ...(isNativeApp() ? [] : [{
           id: 'location-override',
           label: 'Location override',
           content: (
@@ -515,7 +517,7 @@ export default function DashboardPage({
               selectedBuildingId={selectedBuildingId}
             />
           ),
-        },
+        }]),
       ],
     },
   ]

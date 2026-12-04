@@ -5,6 +5,7 @@ import StudentConfigForm from './components/StudentConfigForm'
 import TeacherLoginForm from './components/TeacherLoginForm'
 import DashboardPage from './pages/DashboardPage'
 import TeacherPage from './pages/TeacherPage'
+import { isNativeApp } from './platform/native'
 import { getAuthToken, isTeacherViewLocation } from './services/apiClient'
 import { clearStudentConfig, getSavedStudentConfig } from './services/studentService'
 import type { StudentConfig } from './types/student'
@@ -17,7 +18,8 @@ function App() {
   )
   const [config, setConfig] = useState<StudentConfig | null>(getSavedStudentConfig)
   // Nobody logged in (first visit, or after logout): ask who the person is before a login page.
-  const [showChooser, setShowChooser] = useState<boolean>(() => config === null)
+  // The native apps are student-only, so they go straight to student setup.
+  const [showChooser, setShowChooser] = useState<boolean>(() => config === null && !isNativeApp())
   // "Edit configuration" from the dashboard reuses Student Setup; Back returns to the dashboard.
   const [editingConfig, setEditingConfig] = useState(false)
 
@@ -85,6 +87,7 @@ function App() {
       <RoleChooser
         onChooseStudent={() => setShowChooser(false)}
         onChooseTeacher={navigateToTeacher}
+        showTeacherOption={!isNativeApp()}
       />
     )
   }

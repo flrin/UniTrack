@@ -14,6 +14,7 @@ import httpx
 from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -310,9 +311,19 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="UniTrack API", version="0.1.0", lifespan=lifespan)
 
+# Web dev origins, plus the Capacitor WebView origins (iOS, Android). Extra origins come from
+# UNITRACK_CORS_ORIGINS, a comma-separated list, for example a staging web host.
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "capacitor://localhost",
+    "https://localhost",
+]
+_EXTRA_CORS_ORIGINS = [origin.strip() for origin in os.getenv("UNITRACK_CORS_ORIGINS", "").split(",") if origin.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _EXTRA_CORS_ORIGINS)),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -675,6 +686,36 @@ def get_student_schedule(
     for item, session in zip(result, sessions):
         item.teams = _teams_summary(_resolve_teams_for_session(db, session, teams_cache))
     return result
+
+
+class BackgroundLocationCoords(BaseModel):
+    latitude: float
+    longitude: float
+
+
+class BackgroundCheckInPayload(BaseModel):
+    """The location body the native background-location plugin posts (its `coords` shape)."""
+
+    class_id: str
+    coords: BackgroundLocationCoords
+
+
+@app.post("/api/student/background-checkin")
+def student_background_checkin(
+    payload: BackgroundCheckInPayload,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Background heartbeat from the native app, while the phone is locked. Same rules as /api/student/checkin."""
+    return student_checkin(
+        CheckInPayload(
+            class_id=payload.class_id,
+            user_lat=payload.coords.latitude,
+            user_lng=payload.coords.longitude,
+        ),
+        db=db,
+        user_id=user_id,
+    )
 
 
 @app.post("/api/student/checkin")

@@ -1,0 +1,14 @@
+node_modules/
+# Copied by `cap sync`; the source of truth is frontend/dist.
+android/app/src/main/assets/public/
+ios/App/App/public/
+# Native build output and local IDE files
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+ios/App/Pods/
+ios/App/build/
+ios/App/DerivedData/
+ios/App/App/capacitor.config.json

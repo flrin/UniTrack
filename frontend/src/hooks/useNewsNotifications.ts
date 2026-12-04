@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { readValue, writeValue } from '../services/keyValueStore'
 import { getNewsFeed } from '../services/newsService'
 import { sendBrowserNotification } from '../services/notificationService'
 import { NEWS_NOTIFY_LIMIT, findNewAnnouncements, newestAnnouncementId } from '../utils/news'
@@ -13,19 +14,11 @@ export interface NewsToast {
 }
 
 function readLastSeen(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_SEEN_NEWS_KEY)
-  } catch {
-    return null
-  }
+  return readValue(LAST_SEEN_NEWS_KEY)
 }
 
 function writeLastSeen(id: string): void {
-  try {
-    window.localStorage.setItem(LAST_SEEN_NEWS_KEY, id)
-  } catch {
-    // Storage blocked: the worst case is a repeated notification on the next visit.
-  }
+  writeValue(LAST_SEEN_NEWS_KEY, id)
 }
 
 /**

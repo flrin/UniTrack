@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">UniTrack</string>
+    <string name="title_activity_main">UniTrack</string>
+    <string name="package_name">com.unitrack.student</string>
+    <string name="custom_url_scheme">com.unitrack.student</string>
+</resources>

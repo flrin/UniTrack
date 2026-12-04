@@ -1,5 +1,6 @@
 import type { ScheduleItem, StudentConfig } from '../types/student'
 import { parseTeamsSummary } from '../utils/teamsChannel'
+import { readValue, removeValue, writeValue } from './keyValueStore'
 import {
   buildApiUrl,
   clearAuthToken,
@@ -129,9 +130,7 @@ export async function saveStudentConfig(
   }
 
   saveAuthToken(authToken)
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
-  }
+  writeValue(CONFIG_STORAGE_KEY, JSON.stringify(config))
 
   const message =
     isRecord(data) && typeof data.message === 'string'
@@ -224,15 +223,12 @@ export async function getOptionalCourses(options?: {
 }
 
 export function clearStudentConfig(): void {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.removeItem(CONFIG_STORAGE_KEY)
-  }
+  removeValue(CONFIG_STORAGE_KEY)
   clearAuthToken()
 }
 
 export function getSavedStudentConfig(): StudentConfig | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null
-  const savedConfig = window.localStorage.getItem(CONFIG_STORAGE_KEY)
+  const savedConfig = readValue(CONFIG_STORAGE_KEY)
   if (!savedConfig) return null
 
   try {
@@ -241,7 +237,7 @@ export function getSavedStudentConfig(): StudentConfig | null {
       return config
     }
   } catch {
-    window.localStorage.removeItem(CONFIG_STORAGE_KEY)
+    removeValue(CONFIG_STORAGE_KEY)
   }
 
   return null
