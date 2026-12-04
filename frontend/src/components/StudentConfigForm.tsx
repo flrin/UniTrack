@@ -160,7 +160,7 @@ export default function StudentConfigForm({
 
   return (
     <main className="config-page">
-      <section className="config-card" aria-labelledby="config-title">
+      <section className="config-card page-enter" aria-labelledby="config-title">
         <div className="eyebrow">Student setup</div>
         <h1 id="config-title">Tell us about your schedule</h1>
         <p className="intro">

@@ -5,6 +5,7 @@
 }
 
 .role-chooser-option {
+  animation: role-option-in 240ms ease-out both;
   background: #fff;
   border: 1px solid #bae6fd;
   border-radius: 12px;
@@ -17,6 +18,23 @@
   transition:
     background-color 150ms ease,
     border-color 150ms ease;
+}
+
+/* The second option follows the first, so the two options do not appear at once. */
+.role-chooser-option:nth-child(2) {
+  animation-delay: 80ms;
+}
+
+@keyframes role-option-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .role-chooser-option:hover {
@@ -36,6 +54,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .role-chooser-option {
+    animation: none;
     transition: none;
   }
 }
