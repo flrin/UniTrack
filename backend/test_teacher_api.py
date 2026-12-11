@@ -40,7 +40,7 @@ class TestTeacherApi(unittest.TestCase):
                 [
                     User(
                         id="teacher-1",
-                        name="Grigoreta Cojocar",
+                        name="Ana Example",
                         role="teacher",
                         group="",
                         optionals=[],
@@ -74,7 +74,7 @@ class TestTeacherApi(unittest.TestCase):
                         optionals=[],
                     ),
                     ClassSession(
-                        id="cls-cojocar-lab",
+                        id="cls-example-lab",
                         subject="Interactiunea om-calculator",
                         start_time=datetime(2026, 11, 10, 8, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 10, 10, 0, tzinfo=timezone.utc),
@@ -86,10 +86,10 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="933/1",
                         is_optional=False,
-                        teacher_name="Conf. COJOCAR Grigoreta",
+                        teacher_name="Conf. EXAMPLE Ana",
                     ),
                     ClassSession(
-                        id="cls-cojocar-course",
+                        id="cls-example-course",
                         subject="Interactiunea om-calculator",
                         start_time=datetime(2026, 11, 10, 10, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc),
@@ -101,10 +101,10 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="933",
                         is_optional=False,
-                        teacher_name="Grigoreta Cojocar",
+                        teacher_name="Ana Example",
                     ),
                     ClassSession(
-                        id="cls-cojocar-elective",
+                        id="cls-example-elective",
                         subject="Cloud Computing",
                         start_time=datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 10, 14, 0, tzinfo=timezone.utc),
@@ -116,7 +116,7 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="optional",
                         is_optional=True,
-                        teacher_name="Conf. dr. Grigoreta Cojocar",
+                        teacher_name="Conf. dr. Ana Example",
                     ),
                     ClassSession(
                         id="cls-other-teacher",
@@ -134,7 +134,7 @@ class TestTeacherApi(unittest.TestCase):
                         teacher_name="Lect. Popescu Ion",
                     ),
                     ClassSession(
-                        id="cls-cojocar-next-week",
+                        id="cls-example-next-week",
                         subject="Interactiunea om-calculator",
                         start_time=datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 17, 10, 0, tzinfo=timezone.utc),
@@ -146,7 +146,7 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="933/1",
                         is_optional=False,
-                        teacher_name="Conf. COJOCAR Grigoreta",
+                        teacher_name="Conf. EXAMPLE Ana",
                     ),
                 ]
             )
@@ -185,15 +185,15 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
         ids = [item["class_id"] for item in items]
-        self.assertIn("cls-cojocar-lab", ids)
-        self.assertIn("cls-cojocar-course", ids)
-        self.assertIn("cls-cojocar-elective", ids)
-        self.assertIn("cls-cojocar-next-week", ids)
+        self.assertIn("cls-example-lab", ids)
+        self.assertIn("cls-example-course", ids)
+        self.assertIn("cls-example-elective", ids)
+        self.assertIn("cls-example-next-week", ids)
         self.assertNotIn("cls-other-teacher", ids)
 
         first = items[0]
-        self.assertEqual(first["class_id"], "cls-cojocar-lab")
-        self.assertEqual(first["id"], "cls-cojocar-lab")
+        self.assertEqual(first["class_id"], "cls-example-lab")
+        self.assertEqual(first["id"], "cls-example-lab")
         self.assertEqual(first["subject"], "Interactiunea om-calculator")
         self.assertEqual(first["group"], "933/1")
         self.assertEqual(first["required_group"], "933/1")
@@ -212,10 +212,10 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
         ids = [item["class_id"] for item in items]
-        self.assertIn("cls-cojocar-lab", ids)
-        self.assertIn("cls-cojocar-course", ids)
-        self.assertIn("cls-cojocar-elective", ids)
-        self.assertNotIn("cls-cojocar-next-week", ids)
+        self.assertIn("cls-example-lab", ids)
+        self.assertIn("cls-example-course", ids)
+        self.assertIn("cls-example-elective", ids)
+        self.assertNotIn("cls-example-next-week", ids)
 
     # -----------------------------------------------------------------------
     # GET /api/teacher/roster/{class_id}
@@ -224,12 +224,12 @@ class TestTeacherApi(unittest.TestCase):
     def test_roster_auth_and_scoping(self):
         # Missing auth
         self.assertEqual(
-            self.client.get("/api/teacher/roster/cls-cojocar-lab").status_code, 401
+            self.client.get("/api/teacher/roster/cls-example-lab").status_code, 401
         )
         # Student cannot view roster
         self.assertEqual(
             self.client.get(
-                "/api/teacher/roster/cls-cojocar-lab",
+                "/api/teacher/roster/cls-example-lab",
                 headers={"Authorization": bearer_value("student-1")},
             ).status_code,
             403,
@@ -253,20 +253,20 @@ class TestTeacherApi(unittest.TestCase):
 
     def test_roster_student_matching_subgroup(self):
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
         student_ids = [s["id"] for s in roster]
-        # Only students in group 933/1 match cls-cojocar-lab
+        # Only students in group 933/1 match cls-example-lab
         self.assertIn("student-1", student_ids)
         self.assertIn("student-3", student_ids)
         self.assertNotIn("student-2", student_ids)
 
     def test_roster_student_matching_base_group(self):
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-course",
+            "/api/teacher/roster/cls-example-course",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -279,7 +279,7 @@ class TestTeacherApi(unittest.TestCase):
 
     def test_roster_student_matching_elective(self):
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-elective",
+            "/api/teacher/roster/cls-example-elective",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -292,7 +292,7 @@ class TestTeacherApi(unittest.TestCase):
 
     def test_roster_missing_attendance_is_pending(self):
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -310,7 +310,7 @@ class TestTeacherApi(unittest.TestCase):
                 AttendanceRecord(
                     id="att-active",
                     user_id="student-1",
-                    class_session_id="cls-cojocar-lab",
+                    class_session_id="cls-example-lab",
                     status="Present",
                     check_in_time=now - timedelta(seconds=30),
                     last_seen_at=now - timedelta(seconds=30),
@@ -322,7 +322,7 @@ class TestTeacherApi(unittest.TestCase):
             db.close()
 
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -342,7 +342,7 @@ class TestTeacherApi(unittest.TestCase):
                 AttendanceRecord(
                     id="att-boundary",
                     user_id="student-1",
-                    class_session_id="cls-cojocar-lab",
+                    class_session_id="cls-example-lab",
                     status="Present",
                     check_in_time=now - timedelta(seconds=120),
                     last_seen_at=now - timedelta(seconds=120),
@@ -354,7 +354,7 @@ class TestTeacherApi(unittest.TestCase):
                 AttendanceRecord(
                     id="att-stale",
                     user_id="student-3",
-                    class_session_id="cls-cojocar-lab",
+                    class_session_id="cls-example-lab",
                     status="Present",
                     check_in_time=now - timedelta(seconds=125),
                     last_seen_at=now - timedelta(seconds=125),
@@ -366,7 +366,7 @@ class TestTeacherApi(unittest.TestCase):
             db.close()
 
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -386,7 +386,7 @@ class TestTeacherApi(unittest.TestCase):
                 AttendanceRecord(
                     id="att-override",
                     user_id="student-1",
-                    class_session_id="cls-cojocar-lab",
+                    class_session_id="cls-example-lab",
                     status="Present",
                     check_in_time=now - timedelta(seconds=500),
                     last_seen_at=now - timedelta(seconds=500),
@@ -398,7 +398,7 @@ class TestTeacherApi(unittest.TestCase):
             db.close()
 
         resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
@@ -416,7 +416,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                json={"class_id": "cls-cojocar-lab", "student_id": "student-1"},
+                json={"class_id": "cls-example-lab", "student_id": "student-1"},
             ).status_code,
             401,
         )
@@ -425,7 +425,7 @@ class TestTeacherApi(unittest.TestCase):
             self.client.post(
                 "/api/teacher/override",
                 headers={"Authorization": bearer_value("student-1")},
-                json={"class_id": "cls-cojocar-lab", "student_id": "student-1"},
+                json={"class_id": "cls-example-lab", "student_id": "student-1"},
             ).status_code,
             403,
         )
@@ -452,7 +452,7 @@ class TestTeacherApi(unittest.TestCase):
             self.client.post(
                 "/api/teacher/override",
                 headers={"Authorization": bearer_value("teacher-1")},
-                json={"class_id": "cls-cojocar-lab", "student_id": "non-existent"},
+                json={"class_id": "cls-example-lab", "student_id": "non-existent"},
             ).status_code,
             404,
         )
@@ -461,7 +461,7 @@ class TestTeacherApi(unittest.TestCase):
             self.client.post(
                 "/api/teacher/override",
                 headers={"Authorization": bearer_value("teacher-1")},
-                json={"class_id": "cls-cojocar-lab", "student_id": "teacher-other"},
+                json={"class_id": "cls-example-lab", "student_id": "teacher-other"},
             ).status_code,
             400,
         )
@@ -470,7 +470,7 @@ class TestTeacherApi(unittest.TestCase):
             self.client.post(
                 "/api/teacher/override",
                 headers={"Authorization": bearer_value("teacher-1")},
-                json={"class_id": "cls-cojocar-lab"},
+                json={"class_id": "cls-example-lab"},
             ).status_code,
             422,
         )
@@ -480,7 +480,7 @@ class TestTeacherApi(unittest.TestCase):
                 "/api/teacher/override",
                 headers={"Authorization": bearer_value("teacher-1")},
                 json={
-                    "class_id": "cls-cojocar-lab",
+                    "class_id": "cls-example-lab",
                     "student_id": "student-1",
                     "status": "UnknownStatus",
                 },
@@ -493,7 +493,7 @@ class TestTeacherApi(unittest.TestCase):
         resp = self.client.post(
             "/api/teacher/override",
             headers={"Authorization": bearer_value("teacher-1")},
-            json={"class_id": "cls-cojocar-lab", "student_id": "student-1"},
+            json={"class_id": "cls-example-lab", "student_id": "student-1"},
         )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"message": "Attendance overridden"})
@@ -503,7 +503,7 @@ class TestTeacherApi(unittest.TestCase):
         try:
             rec = (
                 db.query(AttendanceRecord)
-                .filter_by(user_id="student-1", class_session_id="cls-cojocar-lab")
+                .filter_by(user_id="student-1", class_session_id="cls-example-lab")
                 .first()
             )
             self.assertIsNotNone(rec)
@@ -517,7 +517,7 @@ class TestTeacherApi(unittest.TestCase):
             "/api/student/checkin",
             headers={"Authorization": bearer_value("student-1")},
             json={
-                "class_id": "cls-cojocar-lab",
+                "class_id": "cls-example-lab",
                 "user_lat": 0.0,
                 "user_lng": 0.0,
             },
@@ -528,7 +528,7 @@ class TestTeacherApi(unittest.TestCase):
 
         # 3. Roster polling reflects overridden status and does not mark as stale
         roster_resp = self.client.get(
-            "/api/teacher/roster/cls-cojocar-lab",
+            "/api/teacher/roster/cls-example-lab",
             headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(roster_resp.status_code, 200)
@@ -541,7 +541,7 @@ class TestTeacherApi(unittest.TestCase):
         resp = self.client.post(
             "/api/teacher/override",
             headers={"Authorization": bearer_value("teacher-1")},
-            json={"class_id": "cls-cojocar-lab", "user_id": "student-3"},
+            json={"class_id": "cls-example-lab", "user_id": "student-3"},
         )
         self.assertEqual(resp.status_code, 200)
 
@@ -549,7 +549,7 @@ class TestTeacherApi(unittest.TestCase):
         try:
             rec = (
                 db.query(AttendanceRecord)
-                .filter_by(user_id="student-3", class_session_id="cls-cojocar-lab")
+                .filter_by(user_id="student-3", class_session_id="cls-example-lab")
                 .first()
             )
             self.assertIsNotNone(rec)
@@ -559,13 +559,13 @@ class TestTeacherApi(unittest.TestCase):
             db.close()
 
     def test_course_consolidation_and_year_specialization_label(self):
-        # Add duplicate course session rows for groups 931 and 932 at same time as cls-cojocar-course (which is 933)
+        # Add duplicate course session rows for groups 931 and 932 at same time as cls-example-course (which is 933)
         db = self.SessionLocal()
         try:
             db.add_all(
                 [
                     ClassSession(
-                        id="cls-cojocar-course-931",
+                        id="cls-example-course-931",
                         subject="Interactiunea om-calculator",
                         start_time=datetime(2026, 11, 10, 10, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc),
@@ -577,10 +577,10 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="931",
                         is_optional=False,
-                        teacher_name="Grigoreta Cojocar",
+                        teacher_name="Ana Example",
                     ),
                     ClassSession(
-                        id="cls-cojocar-course-932",
+                        id="cls-example-course-932",
                         subject="Interactiunea om-calculator",
                         start_time=datetime(2026, 11, 10, 10, 0, tzinfo=timezone.utc),
                         end_time=datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc),
@@ -592,7 +592,7 @@ class TestTeacherApi(unittest.TestCase):
                         radius_meters=100.0,
                         required_group="932",
                         is_optional=False,
-                        teacher_name="Grigoreta Cojocar",
+                        teacher_name="Ana Example",
                     ),
                 ]
             )

@@ -873,7 +873,7 @@ def refresh_schedule(
             )
             teacher_user = User(
                 id=str(uuid.uuid4()),
-                name="Grigoreta Cojocar",
+                name="Ana Example",
                 role="teacher",
                 group="",
                 optionals=[],

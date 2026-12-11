@@ -121,14 +121,14 @@ class ElectiveApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[WEB]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[WEB]),
                     User(id="student-3", name="Carol Vale", role="student", group="934/1", optionals=[WEB]),
-                    _optional_session(WEB_SESSIONS[0], WEB, "Grigoreta Cojocar", now),
-                    _optional_session(WEB_SESSIONS[1], WEB, "Grigoreta Cojocar", now),
-                    _optional_session(WEB_SESSIONS[2], WEB, "Grigoreta Cojocar", now),
+                    _optional_session(WEB_SESSIONS[0], WEB, "Ana Example", now),
+                    _optional_session(WEB_SESSIONS[1], WEB, "Ana Example", now),
+                    _optional_session(WEB_SESSIONS[2], WEB, "Ana Example", now),
                     _optional_session(ART_SESSION, ART, "Ion Popescu", now),
                 ]
             )

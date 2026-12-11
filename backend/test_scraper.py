@@ -194,7 +194,7 @@ class TestUniTrackScraper(unittest.TestCase):
                 "formatia": "933/1",
                 "class_type": "Laborator",
                 "subject": "Interactiunea om-calculator",
-                "teacher": "Conf. COJOCAR Grigoreta",
+                "teacher": "Conf. EXAMPLE Ana",
             }
         ]
         rooms = {

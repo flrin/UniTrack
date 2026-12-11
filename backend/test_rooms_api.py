@@ -31,7 +31,7 @@ ROOM_PAGE_HTML = """
   <tr><th>Ziua</th><th>Orele</th><th>Frecventa</th><th>Anul/Formatia</th><th>Tipul</th>
       <th>Disciplina</th><th>Cadrul didactic</th></tr>
   <tr><td>Luni</td><td>10-12</td><td></td><td>933/1</td><td>Laborator</td>
-      <td>Interactiunea om-calculator</td><td>Conf. COJOCAR Grigoreta</td></tr>
+      <td>Interactiunea om-calculator</td><td>Conf. EXAMPLE Ana</td></tr>
   <tr><td>Marți</td><td>8,00-10,00</td><td>sapt. 2</td><td>I2</td><td>Curs</td>
       <td>Baze de date</td><td>Prof. Exemplu</td></tr>
   <tr><td>Vineri</td><td>nu se stie</td><td></td><td></td><td></td><td></td><td></td></tr>
@@ -275,7 +275,7 @@ class TestFreeRoomsApi(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     Classroom(room_code="DC508", building_name="Univ Dimitrie Cantemir, etaj 5",
                               building_group="Dimitrie Cantemir", target_lat=46.7729, target_lng=23.6213),

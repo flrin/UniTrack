@@ -48,7 +48,7 @@ class TestStudentApi(unittest.TestCase):
                     ),
                     User(
                         id="teacher-1",
-                        name="Grigoreta Cojocar",
+                        name="Ana Example",
                         role="teacher",
                         group="",
                         optionals=[],

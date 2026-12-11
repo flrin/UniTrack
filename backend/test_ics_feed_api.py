@@ -25,7 +25,7 @@ from models import (
 from auth_support import bearer_value
 
 STUDENT = {"Authorization": bearer_value("student-1")}  # group 933/1, elects "Algoritmi"
-TEACHER = {"Authorization": bearer_value("teacher-1")}  # Grigoreta Cojocar
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # Ana Example
 OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # Ion Popescu
 
 
@@ -122,7 +122,7 @@ class CalendarApiBase(unittest.TestCase):
 
         now = datetime.now(timezone.utc)
         self.add(
-            User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+            User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
             User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
             User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=["Algoritmi"]),
             User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),
@@ -131,15 +131,15 @@ class CalendarApiBase(unittest.TestCase):
             Classroom(room_code="D101", building_name="Univ Dimitrie Cantemir, etaj 1", building_group="DC",
                       target_lat=46.7725, target_lng=23.6210),
             # Own lab, a lab for another group, a chosen elective, and an elective the student did not pick.
-            _session("s-own", "Baze de date", _at(2, 8), _at(2, 10), "933/1", "DC508", "Grigoreta Cojocar"),
+            _session("s-own", "Baze de date", _at(2, 8), _at(2, 10), "933/1", "DC508", "Ana Example"),
             _session("s-other", "Retele", _at(2, 8), _at(2, 10), "934/1", "DC508", "Ion Popescu"),
             _session("s-elective", "Algoritmi", _at(3, 8), _at(3, 10), "optional", "DC508", "Ion Popescu",
                      class_type="Curs", is_optional=True),
             _session("s-unpicked", "Logica", _at(3, 12), _at(3, 14), "optional", "DC508", "Ion Popescu",
                      class_type="Curs", is_optional=True),
-            _session("s-cancel", "Sisteme", _at(4, 8), _at(4, 10), "933/1", "DC508", "Grigoreta Cojocar"),
-            _session("s-delay", "Compilatoare", _at(4, 12), _at(4, 14), "933/1", "DC508", "Grigoreta Cojocar"),
-            _session("s-room", "Proiectare", _at(5, 8), _at(5, 10), "933/1", "DC508", "Grigoreta Cojocar"),
+            _session("s-cancel", "Sisteme", _at(4, 8), _at(4, 10), "933/1", "DC508", "Ana Example"),
+            _session("s-delay", "Compilatoare", _at(4, 12), _at(4, 14), "933/1", "DC508", "Ana Example"),
+            _session("s-room", "Proiectare", _at(5, 8), _at(5, 10), "933/1", "DC508", "Ana Example"),
             _session("s-visit", "Vizita", _at(5, 12), _at(5, 14), "934/1", "DC508", "Ion Popescu"),
             TeamsChannel(id="t-bd", teacher_id="teacher-1", subject="Baze de date", class_type="",
                          required_group="", team_code="abc123", channel_url="https://teams.example/join"),
@@ -300,7 +300,7 @@ class StudentFeedTests(CalendarApiBase):
         )
         body = self.feed_for(STUDENT)
         confirmed = _event(body, "officehour-ob-1@unitrack.local")
-        self.assertEqual(confirmed["SUMMARY"], "Office Hours: Grigoreta Cojocar")
+        self.assertEqual(confirmed["SUMMARY"], "Office Hours: Ana Example")
         self.assertEqual(confirmed["STATUS"], "CONFIRMED")
         self.assertEqual(confirmed["DESCRIPTION"], "Agenda: Thesis chapter 2 feedback")
         self.assertEqual([alarm["TRIGGER"] for alarm in confirmed["ALARMS"]], ["-PT15M"])
@@ -325,9 +325,9 @@ class StudentFeedTests(CalendarApiBase):
 class TeacherFeedTests(CalendarApiBase):
     def test_consolidates_lecture_groups_into_one_event(self):
         self.add(
-            _session("c-933", "Analiza", _at(9, 8), _at(9, 10), "933/1", "DC508", "Grigoreta Cojocar",
+            _session("c-933", "Analiza", _at(9, 8), _at(9, 10), "933/1", "DC508", "Ana Example",
                      class_type="Curs"),
-            _session("c-934", "Analiza", _at(9, 8), _at(9, 10), "934/1", "DC508", "Grigoreta Cojocar",
+            _session("c-934", "Analiza", _at(9, 8), _at(9, 10), "934/1", "DC508", "Ana Example",
                      class_type="Curs"),
         )
         body = self.feed_for(TEACHER)

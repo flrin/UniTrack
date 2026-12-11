@@ -20,7 +20,7 @@ const ENTRY = {
   student_id: 'student-1',
   student_name: 'Alice Doe',
   teacher_id: 'teacher-1',
-  teacher_name: 'Grigoreta Cojocar',
+  teacher_name: 'Ana Example',
   class_session_id: 's-lab',
   session_date: '2026-11-02T08:00:00Z',
   subject: 'Baze de date',
