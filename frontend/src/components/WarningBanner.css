@@ -11,10 +11,7 @@
   margin: 0 auto 24px;
   max-width: 900px;
   padding: 14px 18px;
-  position: sticky;
-  top: 12px;
-  /* Above the Leaflet map panes (z-index up to 1000). */
-  z-index: 1100;
+  /* In normal flow: it stays at the top of the dashboard and never covers cards or dialogs. */
 }
 
 .warning-banner p {

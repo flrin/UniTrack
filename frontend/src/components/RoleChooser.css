@@ -1,0 +1,60 @@
+.role-chooser-options {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.role-chooser-option {
+  animation: role-option-in 240ms ease-out both;
+  background: #fff;
+  border: 1px solid #bae6fd;
+  border-radius: 12px;
+  color: #334155;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  text-align: left;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+/* The second option follows the first, so the two options do not appear at once. */
+.role-chooser-option:nth-child(2) {
+  animation-delay: 80ms;
+}
+
+@keyframes role-option-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.role-chooser-option:hover {
+  background: #f0f9ff;
+  border-color: #0ea5e9;
+}
+
+.role-chooser-option strong {
+  color: #0369a1;
+  font-size: 1.05rem;
+}
+
+.role-chooser-option span {
+  color: #64748b;
+  font-size: 0.92rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .role-chooser-option {
+    animation: none;
+    transition: none;
+  }
+}

@@ -340,8 +340,17 @@ describe('heartbeat timing, GPS sharing, and map/schedule rendering', () => {
   })
 
   it('renders StudentConfigForm with conditional optionals prompt and DashboardPage without fixed mock coordinates', () => {
-    // Fresh login without saved group -> prompt to enter valid group, not loading optionals
+    // No Microsoft session yet -> only the sign-in step, no group fields
     installWindowStorage()
+    const signedOutHtml = renderToStaticMarkup(
+      React.createElement(StudentConfigForm, { onSaved: () => {} }),
+    )
+    assert.ok(signedOutHtml.includes('Sign in with Microsoft'))
+    assert.equal(signedOutHtml.includes('id="base-group"'), false)
+
+    // Signed in, no saved group -> prompt to enter valid group, not loading optionals
+    const freshStorage = installWindowStorage()
+    freshStorage.setItem('unitrack.auth.token', 'student-session-98')
     const freshFormHtml = renderToStaticMarkup(
       React.createElement(StudentConfigForm, { onSaved: () => {} }),
     )
@@ -349,7 +358,7 @@ describe('heartbeat timing, GPS sharing, and map/schedule rendering', () => {
     assert.equal(freshFormHtml.includes('Loading optional courses'), false)
 
     const storage = installWindowStorage()
-    storage.setItem('unitrack.auth.token', 'student-uuid-99')
+    storage.setItem('unitrack.auth.token', 'student-session-99')
     storage.setItem(
       'unitrack.student.config',
       JSON.stringify({ group: '933/1', optionals: ['Cloud Computing'] }),
@@ -358,8 +367,7 @@ describe('heartbeat timing, GPS sharing, and map/schedule rendering', () => {
     const formHtml = renderToStaticMarkup(
       React.createElement(StudentConfigForm, { onSaved: () => {} }),
     )
-    assert.ok(formHtml.includes('id="student-token"'))
-    assert.ok(formHtml.includes('value="student-uuid-99"'))
+    assert.equal(formHtml.includes('id="student-token"'), false, 'the session replaces the ID field')
     assert.ok(formHtml.includes('value="933"'))
     assert.ok(formHtml.includes('maxLength="4"'))
     assert.ok(formHtml.includes('Loading optional courses'))

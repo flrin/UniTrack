@@ -1,4 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { onAppResume } from '../platform/lifecycle'
+import { isNativeApp } from '../platform/native'
+import {
+  BACKGROUND_SYNC_INTERVAL_MS,
+  syncBackgroundAttendance,
+} from '../services/backgroundAttendance'
 import { getCurrentPosition, type GeoPoint } from '../services/geolocationService'
 import { createHeartbeatManager } from '../services/heartbeatService'
 import type { HeartbeatManager } from '../services/heartbeatService'
@@ -27,12 +33,16 @@ function overrideKey(point: GeoPoint | null): string {
  * status the backend reported per class, the effective location (manual
  * override or latest successful GPS fix), the latest backend check-in results,
  * and the most recent heartbeat error.
+ *
+ * On the native apps the background plugin posts device GPS while the phone is
+ * locked, so a manual override is ignored there: mixing the two would flip the
+ * recorded attendance between positions.
  */
 export function useAttendanceHeartbeat(
   classes: readonly ScheduleItem[],
   options: UseAttendanceHeartbeatOptions = {},
 ) {
-  const locationOverride = options.locationOverride ?? null
+  const locationOverride = isNativeApp() ? null : (options.locationOverride ?? null)
   const [statuses, setStatuses] = useState<Record<string, AttendanceStatus>>({})
   const [lastCheckIns, setLastCheckIns] = useState<Record<string, LastCheckInInfo>>({})
   const [gpsLocation, setGpsLocation] = useState<GeoPoint | null>(null)
@@ -82,6 +92,28 @@ export function useAttendanceHeartbeat(
 
   useEffect(() => {
     managerRef.current?.setClasses(classes)
+  }, [classes])
+
+  // Native only: keep the background plugin on the current class, and catch up the foreground
+  // heartbeat when the app comes back (its timers are paused in the background).
+  useEffect(() => {
+    if (!isNativeApp()) return
+
+    const sync = () => {
+      syncBackgroundAttendance(classes).catch((err: unknown) => {
+        console.warn('Background attendance could not be updated', err)
+      })
+    }
+    sync()
+    const timer = window.setInterval(sync, BACKGROUND_SYNC_INTERVAL_MS)
+    const stopResume = onAppResume(() => {
+      sync()
+      managerRef.current?.triggerHeartbeat()
+    })
+    return () => {
+      window.clearInterval(timer)
+      stopResume()
+    }
   }, [classes])
 
   useEffect(() => {

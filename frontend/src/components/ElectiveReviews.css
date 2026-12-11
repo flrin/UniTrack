@@ -1,0 +1,203 @@
+/* Elective reviews and peer insights (feature 12). Clean Light Blue tokens, no Tailwind, no dark: selectors. */
+
+.elective-insight {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 8px 28px;
+}
+
+.elective-strip {
+  margin: 0;
+  font-size: 12px;
+  color: #475569;
+}
+
+.elective-reviews,
+.elective-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.elective-review {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  font-size: 12px;
+}
+
+.elective-review-meta {
+  color: #64748b;
+}
+
+.elective-review-comment {
+  margin: 0;
+  color: #1e293b;
+  overflow-wrap: anywhere;
+}
+
+.elective-badge,
+.elective-pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.elective-badge.is-attendance,
+.elective-pill.is-attendance {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.elective-badge.is-teacher,
+.elective-pill.is-teacher {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.elective-pill.is-locked {
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 600;
+  white-space: normal;
+}
+
+.elective-link-button,
+.link-button {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #0369a1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.elective-panel,
+.elective-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #1e293b;
+}
+
+.elective-verify h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #0369a1;
+}
+
+.elective-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.elective-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.elective-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.elective-rating {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.elective-rating legend,
+.elective-field span {
+  font-size: 13px;
+  color: #475569;
+  margin-bottom: 4px;
+}
+
+.elective-rating-choices {
+  display: flex;
+  gap: 6px;
+}
+
+.elective-rating-pill {
+  min-width: 36px;
+  padding: 6px 0;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.elective-rating-pill.is-selected {
+  border-color: #0ea5e9;
+  background: #0ea5e9;
+  color: #ffffff;
+}
+
+.elective-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.elective-field select,
+.elective-field input,
+.elective-field textarea {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-family: inherit;
+  font-size: 14px;
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.elective-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.elective-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.elective-hint {
+  margin: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.elective-success {
+  margin: 0;
+  font-size: 13px;
+  color: #047857;
+}

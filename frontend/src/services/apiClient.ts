@@ -1,38 +1,80 @@
+import { isNativeApp } from '../platform/native'
 import type { AttendanceStatus } from '../types/roster'
+import { readValue, removeValue, writeValue } from './keyValueStore'
 
-// TODO: replace with a real JWT once login exists. FastAPI currently treats
-// the raw Bearer token value as the user's UUID.
-export const AUTH_TOKEN_STORAGE_KEY = 'unitrack.auth.token'
+// The Bearer token is a signed session issued after Microsoft sign-in (see backend/session_tokens.py).
+// It is stored per role, so the student and teacher views can be signed in at the same time.
+
+export type AuthRole = 'student' | 'teacher'
+
+// Each view keeps its own ID. Opening the teacher view must not replace the
+// student's ID, and the reverse. The student key is unchanged, so saved
+// student sessions keep working.
+const AUTH_TOKEN_STORAGE_KEYS: Record<AuthRole, string> = {
+  student: 'unitrack.auth.token',
+  teacher: 'unitrack.auth.teacher.token',
+}
+export const AUTH_TOKEN_STORAGE_KEY = AUTH_TOKEN_STORAGE_KEYS.student
+
+/**
+ * True on the teacher page: /teacher, #teacher, ?view=teacher or ?role=teacher (the same rule App routes by).
+ * The native apps are student-only, so they never show the teacher page.
+ */
+export function isTeacherViewLocation(): boolean {
+  if (isNativeApp()) return false
+  if (typeof window === 'undefined' || !window.location) return false
+  const { pathname = '', hash = '', search = '' } = window.location
+  const params = new URLSearchParams(search)
+  return (
+    pathname.startsWith('/teacher') ||
+    hash.startsWith('#teacher') ||
+    params.get('view') === 'teacher' ||
+    params.get('role') === 'teacher'
+  )
+}
+
+/** The role of the view on screen. Stored tokens are read and written for this role only. */
+export function currentAuthRole(): AuthRole {
+  return isTeacherViewLocation() ? 'teacher' : 'student'
+}
 
 export class MissingCredentialsError extends Error {
-  constructor(
-    message = 'Missing student credentials. Enter your student ID token in configuration.',
-  ) {
+  constructor(message = 'Sign in with Microsoft to continue.') {
     super(message)
     this.name = 'MissingCredentialsError'
   }
 }
 
-export function getAuthToken(): string | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null
-  const raw = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+export function getRoleToken(role: AuthRole): string | null {
+  const raw = readValue(AUTH_TOKEN_STORAGE_KEYS[role])
   const trimmed = raw?.trim()
   return trimmed ? trimmed : null
 }
 
-export function saveAuthToken(token: string): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
+export function saveRoleToken(role: AuthRole, token: string): void {
   const trimmed = token.trim()
   if (trimmed) {
-    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, trimmed)
+    writeValue(AUTH_TOKEN_STORAGE_KEYS[role], trimmed)
   } else {
-    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+    removeValue(AUTH_TOKEN_STORAGE_KEYS[role])
   }
 }
 
+export function clearRoleToken(role: AuthRole): void {
+  removeValue(AUTH_TOKEN_STORAGE_KEYS[role])
+}
+
+/** The token of the view on screen. */
+export function getAuthToken(): string | null {
+  return getRoleToken(currentAuthRole())
+}
+
+export function saveAuthToken(token: string): void {
+  saveRoleToken(currentAuthRole(), token)
+}
+
 export function clearAuthToken(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
-  window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+  clearRoleToken(currentAuthRole())
 }
 
 export function requireAuthToken(explicitToken?: string): string {

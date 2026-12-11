@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import re
 import uuid
@@ -12,17 +13,21 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from database import Base, SessionLocal, engine
-from models import AttendanceRecord, ClassSession, User
+from models import AttendanceRecord, Classroom, ClassSession, RoomOccupancySlot, User
 from utils import (
     SPEC_MAP,
     build_classrooms_url,
     build_optionals_page_url,
+    ROOM_FILENAME_STYLES,
+    build_room_timetable_url,
+    classify_building_group,
     build_student_schedule_url,
     build_teacher_schedule_url,
     get_campus_timezone,
     parse_group_components,
     resolve_academic_year,
     resolve_semester,
+    resolve_year_specialization,
 )
 
 # Day mapping for Romanian schedule days (0 = Monday, ..., 4 = Friday)
@@ -120,8 +125,8 @@ def get_building_coords(
 
     # Fallback coordinates for known faculty locations
     if "cantemir" in loc:
-        # Exact building & coords from project README
-        coords = (46.5743, 23.7841, "Univ Dimitrie Cantemir, etaj 5")
+        # Univ Dimitrie Cantemir, str. Teodor Mihali nr. 56, Cluj-Napoca (corrected in feature 02)
+        coords = (46.7729, 23.6213, "Univ Dimitrie Cantemir, etaj 5")
     elif "fsega" in loc or "iot" in loc:
         coords = (46.7732, 23.6236, "Cladirea FSEGA")
     elif "mathematica" in loc or "ploiesti" in loc:
@@ -525,13 +530,17 @@ def assemble_class_sessions(
                 day, hours, reference_monday=week_monday, academic_year=academic_year
             )
 
+            # If this is a course/lecture, normalize formatia to year code (e.g. IE3 instead of individual groups 931, 932)
+            is_curs = (item.get("class_type") or "").strip().lower() in ("curs", "course", "lecture")
+            normalized_formatia = resolve_year_specialization(formatia) if is_curs else formatia
+
             # Deduplicate identical occurrences (e.g. lectures for multiple subgroups in same room)
-            dedup_key = (subj, start_dt.isoformat(), room_code, formatia)
+            dedup_key = (subj, start_dt.isoformat(), room_code, normalized_formatia)
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
 
-            session_key = f"{subj}:{start_dt.isoformat()}:{formatia}:{room_code}"
+            session_key = f"{subj}:{start_dt.isoformat()}:{normalized_formatia}:{room_code}"
             session_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, session_key))
 
             sessions.append(
@@ -544,7 +553,7 @@ def assemble_class_sessions(
                     "target_lat": lat,
                     "target_lng": lng,
                     "radius_meters": 100.0,
-                    "required_group": formatia,
+                    "required_group": normalized_formatia,
                     "is_optional": is_opt,
                     "room": room_code,
                     "teacher_name": item.get("teacher"),
@@ -772,6 +781,7 @@ def refresh_schedule(
     api_key: Optional[str] = None,
     weeks: Optional[int] = None,
     year_codes: Optional[List[str]] = None,
+    sync_room_occupancy: bool = False,
 ) -> Dict[str, Any]:
     """
     Refreshes the schedule by scraping current schedules and classrooms,
@@ -843,6 +853,13 @@ def refresh_schedule(
             db, sessions_data, prune_stale=True
         )
 
+        # 5b. Room timetables for live free-room lookups (refresh only; seeding stays deterministic)
+        room_sync: Dict[str, Any] = {"rooms_synced": 0, "rooms_skipped": []}
+        if sync_room_occupancy:
+            room_sync = sync_classrooms_and_occupancy(
+                db, rooms=rooms, academic_year=academic_year, semester=semester
+            )
+
         # 6. Seed default test users if not present
         existing_user = db.query(User).filter_by(role="student").first()
         if not existing_user:
@@ -856,7 +873,7 @@ def refresh_schedule(
             )
             teacher_user = User(
                 id=str(uuid.uuid4()),
-                name="Grigoreta Cojocar",
+                name="Ana Example",
                 role="teacher",
                 group="",
                 optionals=[],
@@ -880,6 +897,8 @@ def refresh_schedule(
             "sessions_deleted": deleted_count,
             "total_sessions": total_sessions,
             "attendance_records_preserved": attendance_count,
+            "rooms_synced": room_sync["rooms_synced"],
+            "rooms_skipped": room_sync["rooms_skipped"],
         }
     except Exception:
         db.rollback()
@@ -887,6 +906,284 @@ def refresh_schedule(
     finally:
         if should_close:
             db.close()
+
+
+# ---------------------------------------------------------------------------
+# Feature 02: room timetables, room occupancy and teaching weeks
+# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
+
+EXCLUDED_ROOM_MARKERS: Tuple[str, ...] = ("virtual", "nepreciz", "catedra", "online", "teams")
+_ROOM_FILENAME_STYLE_CACHE: Dict[str, str] = {}
+_HOURS_RANGE_RE = re.compile(r"(\d{1,2})(?:[:,.](\d{2}))?\s*-\s*(\d{1,2})(?:[:,.](\d{2}))?")
+
+
+class RoomTimetableLayoutError(ValueError):
+    """The room page exists but no table on it has the expected Ziua/Orele headers."""
+
+
+def is_excluded_room(room_code: str, location_str: str) -> bool:
+    """Virtual, catedra and online entries are not physical rooms and never count as free."""
+    haystack = f"{room_code} {location_str or ''}".lower()
+    return any(marker in haystack for marker in EXCLUDED_ROOM_MARKERS)
+
+
+def get_second_semester_monday(academic_year: Optional[int] = None) -> date:
+    """
+    Monday of the week containing 1 February after the academic year's start.
+    ASSUMPTION: the second semester starts in the week of 1 February; verify against UBB's calendar.
+    """
+    year = resolve_academic_year(academic_year)
+    feb_first = date(year + 1, 2, 1)
+    return feb_first - timedelta(days=feb_first.weekday())
+
+
+def get_teaching_week_for_date(target_date: date, academic_year: Optional[int] = None) -> Optional[int]:
+    """
+    1-based teaching week of `target_date`, or None outside the semester's teaching weeks.
+    Break weeks (Christmas, Easter, ...) are not modelled yet: no calendar source is wired in.
+    """
+    semester = resolve_semester(today=target_date)
+    if semester is None:
+        return None
+    year = resolve_academic_year(academic_year, today=target_date)
+    start = get_first_semester_monday(year) if semester == 1 else get_second_semester_monday(year)
+    days = (target_date - start).days
+    if days < 0:
+        return None
+    week = days // 7 + 1
+    return week if week <= get_semester_weeks() else None
+
+
+def _get_room_html(url: str) -> Optional[str]:
+    """Fetch one room page. Returns None on 404 so the caller can try the next filename."""
+    try:
+        return fetch_page_content(url)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return None
+        raise
+
+
+def parse_hours_range(text: str) -> Optional[Tuple[int, int]]:
+    """'8-10', '10:00-12:00' and '8,00-10,00' -> (start_minute, end_minute); None if unparseable."""
+    match = _HOURS_RANGE_RE.search(text or "")
+    if not match:
+        return None
+    start_h, start_m, end_h, end_m = match.groups()
+    start = int(start_h) * 60 + int(start_m or 0)
+    end = int(end_h) * 60 + int(end_m or 0)
+    return (start, end) if 0 <= start < end <= 24 * 60 else None
+
+
+def _map_room_columns(header_cells: List[str]) -> Optional[Dict[str, Optional[int]]]:
+    def find(*needles: str) -> Optional[int]:
+        for index, cell in enumerate(header_cells):
+            if any(needle in cell for needle in needles):
+                return index
+        return None
+
+    columns: Dict[str, Optional[int]] = {
+        "day": find("ziua"),
+        "hours": find("orele"),
+        "frequency": find("frecv"),
+        "formatia": find("formatia", "anul"),
+        "class_type": find("tipul"),
+        "subject": find("disciplina"),
+        "teacher": find("cadrul"),
+    }
+    if columns["day"] is None or columns["hours"] is None:
+        return None
+    return columns
+
+
+def _room_cell(cells: List[str], columns: Dict[str, Optional[int]], key: str) -> str:
+    index = columns.get(key)
+    return cells[index] if index is not None and index < len(cells) else ""
+
+
+def parse_room_timetable_html(html: str) -> List[Dict[str, Any]]:
+    """
+    Parse a `sali/{room}.html` page into weekly template entries. Columns are located by header
+    name (Ziua, Orele, Frecventa, Anul/Formatia, Tipul, Disciplina, Cadrul didactic), so a
+    reordered table still parses. Raises RoomTimetableLayoutError when no table has the headers.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    entries: List[Dict[str, Any]] = []
+    recognised = False
+    for table in soup.find_all("table"):
+        rows = table.find_all("tr")
+        if not rows:
+            continue
+        header_cells = [cell.get_text(strip=True).lower() for cell in rows[0].find_all(["th", "td"])]
+        columns = _map_room_columns(header_cells)
+        if columns is None:
+            continue
+        recognised = True
+        for tr in rows[1:]:
+            cells = [td.get_text(strip=True) for td in tr.find_all("td")]
+            day_of_week = RO_DAY_MAP.get(_room_cell(cells, columns, "day").lower())
+            span = parse_hours_range(_room_cell(cells, columns, "hours"))
+            if day_of_week is None or span is None:
+                continue
+            entries.append(
+                {
+                    "day_of_week": day_of_week,
+                    "start_minute": span[0],
+                    "end_minute": span[1],
+                    "frequency": _room_cell(cells, columns, "frequency"),
+                    "formatia": _room_cell(cells, columns, "formatia") or None,
+                    "class_type": _room_cell(cells, columns, "class_type") or None,
+                    "subject": _room_cell(cells, columns, "subject") or None,
+                    "teacher": _room_cell(cells, columns, "teacher") or None,
+                }
+            )
+    if not recognised:
+        raise RoomTimetableLayoutError("no table with Ziua/Orele headers")
+    return entries
+
+
+def scrape_room_timetable(
+    room_code: str,
+    academic_year: Optional[int] = None,
+    semester: Optional[int] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    Entries for one room, or None when no filename variant exists (the room has no page).
+    Codes containing "/" try `%2F` first and `_` second; the variant that works is cached per room.
+    """
+    styles = list(ROOM_FILENAME_STYLES)
+    cached = _ROOM_FILENAME_STYLE_CACHE.get(room_code)
+    if cached in styles:
+        styles.remove(cached)
+        styles.insert(0, cached)
+
+    tried: Set[str] = set()
+    for style in styles:
+        url = build_room_timetable_url(
+            room_code, style=style, academic_year=academic_year, semester=semester
+        )
+        if url in tried:
+            continue
+        tried.add(url)
+        html = _get_room_html(url)
+        if html is None:
+            continue
+        _ROOM_FILENAME_STYLE_CACHE[room_code] = style
+        return parse_room_timetable_html(html)
+    return None
+
+
+def _room_slot_id(room_code: str, academic_year: int, semester: int, entry: Dict[str, Any]) -> str:
+    key = ":".join(
+        str(part)
+        for part in (
+            room_code,
+            academic_year,
+            semester,
+            entry["day_of_week"],
+            entry["start_minute"],
+            entry["end_minute"],
+            entry["frequency"],
+            entry["subject"] or "",
+        )
+    )
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"unitrack:room-slot:{key}"))
+
+
+def sync_classrooms_and_occupancy(
+    db: Session,
+    rooms: Optional[Dict[str, Dict[str, Any]]] = None,
+    academic_year: Optional[int] = None,
+    semester: Optional[int] = None,
+    scrape_room_pages: bool = True,
+) -> Dict[str, Any]:
+    """
+    Upsert Classroom rows from the legenda and replace each room's RoomOccupancySlot rows for
+    this academic year and semester. Does not commit; the caller commits.
+    A room whose page is missing (404) loses its slots and is listed in `rooms_skipped`. Other
+    failures keep the room's existing slots and are listed too. Page scraping is skipped when
+    SCRAPE_ALL_ROOM_TIMETABLES=0.
+    """
+    year = resolve_academic_year(academic_year)
+    sem = resolve_semester(semester)
+    if sem is None:
+        return {
+            "status": "skipped",
+            "reason": "non-academic period (Jul-Sep)",
+            "rooms_synced": 0,
+            "rooms_skipped": [],
+            "slots_written": 0,
+        }
+
+    if rooms is None:
+        rooms = scrape_classrooms(academic_year=year, semester=sem)
+
+    classroom_codes: List[str] = []
+    for code, info in rooms.items():
+        location = str(info.get("building_name") or "")
+        classroom = db.get(Classroom, code)
+        if classroom is None:
+            classroom = Classroom(room_code=code)
+            db.add(classroom)
+        classroom.building_name = location or code
+        classroom.building_group = classify_building_group(location)
+        classroom.target_lat = float(info["target_lat"])
+        classroom.target_lng = float(info["target_lng"])
+        classroom.is_excluded = is_excluded_room(code, location)
+        if not classroom.is_excluded:
+            classroom_codes.append(code)
+    db.flush()
+
+    rooms_skipped: List[str] = []
+    slots_written = 0
+    pages_enabled = scrape_room_pages and os.getenv("SCRAPE_ALL_ROOM_TIMETABLES", "1").strip() != "0"
+    if pages_enabled:
+        for code in sorted(classroom_codes):
+            try:
+                entries = scrape_room_timetable(code, academic_year=year, semester=sem)
+            except (RoomTimetableLayoutError, httpx.HTTPError) as exc:
+                logger.warning("room_timetable_skipped code=%s reason=%s", code, type(exc).__name__)
+                rooms_skipped.append(code)
+                continue
+
+            db.query(RoomOccupancySlot).filter_by(
+                room_code=code, academic_year=year, semester=sem
+            ).delete()
+            if entries is None:
+                logger.info("room_timetable_skipped code=%s reason=404", code)
+                rooms_skipped.append(code)
+                continue
+
+            seen: Set[str] = set()
+            for entry in entries:
+                slot_id = _room_slot_id(code, year, sem, entry)
+                if slot_id in seen:
+                    continue
+                seen.add(slot_id)
+                db.add(
+                    RoomOccupancySlot(
+                        id=slot_id,
+                        room_code=code,
+                        academic_year=year,
+                        semester=sem,
+                        day_of_week=entry["day_of_week"],
+                        start_minute=entry["start_minute"],
+                        end_minute=entry["end_minute"],
+                        frequency=entry["frequency"],
+                        subject=entry["subject"],
+                        formatia=entry["formatia"],
+                    )
+                )
+                slots_written += 1
+            db.flush()
+
+    return {
+        "status": "success",
+        "rooms_synced": len(rooms),
+        "rooms_skipped": rooms_skipped,
+        "slots_written": slots_written,
+    }
 
 
 def seed_database(

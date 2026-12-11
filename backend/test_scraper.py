@@ -4,7 +4,11 @@ from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
-from database import Base, SessionLocal, engine
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from database import Base, get_db
 from main import app
 from models import AttendanceRecord, ClassSession, User
 from scraper import (
@@ -24,29 +28,40 @@ from scraper import (
 
 class TestUniTrackScraper(unittest.TestCase):
     def setUp(self):
-        Base.metadata.create_all(bind=engine)
-        self.db = SessionLocal()
-        self.db.query(AttendanceRecord).delete()
-        self.db.query(ClassSession).delete()
-        self.db.query(User).delete()
-        self.db.commit()
+        # In-memory database. These tests seed and delete users, sessions and attendance,
+        # so they must never open the real database file.
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        self.db = self.SessionLocal()
+
+        def override_get_db():
+            db = self.SessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
         _GEOCODE_CACHE.clear()
 
     def tearDown(self):
-        self.db.query(AttendanceRecord).delete()
-        self.db.query(ClassSession).delete()
-        self.db.query(User).delete()
-        self.db.commit()
+        app.dependency_overrides.clear()
         self.db.close()
+        self.engine.dispose()
 
     # -----------------------------------------------------------------------
     # Sub-issue 21: Room Geocoding & Legenda Parsing
     # -----------------------------------------------------------------------
     def test_building_geocoding(self):
-        # Fallback coordinates for Univ Dimitrie Cantemir from README specification
+        # Fallback coordinates for Univ Dimitrie Cantemir, str. Teodor Mihali nr. 56 (feature 02 fix)
         lat, lng, bld = get_building_coords("Univ Dimitrie Cantemir, etaj 5 (str. Teodor Mihali nr. 56)")
-        self.assertAlmostEqual(lat, 46.5743, places=3)
-        self.assertAlmostEqual(lng, 23.7841, places=3)
+        self.assertAlmostEqual(lat, 46.7729, places=3)
+        self.assertAlmostEqual(lng, 23.6213, places=3)
         self.assertIn("Cantemir", bld)
 
         # Fallback coordinates for FSEGA
@@ -89,8 +104,8 @@ class TestUniTrackScraper(unittest.TestCase):
         rooms = scrape_classrooms()
         self.assertGreater(len(rooms), 50)
         self.assertIn("DC508", rooms)
-        self.assertAlmostEqual(rooms["DC508"]["target_lat"], 46.5743, places=3)
-        self.assertAlmostEqual(rooms["DC508"]["target_lng"], 23.7841, places=3)
+        self.assertAlmostEqual(rooms["DC508"]["target_lat"], 46.7729, places=3)
+        self.assertAlmostEqual(rooms["DC508"]["target_lng"], 23.6213, places=3)
 
     # -----------------------------------------------------------------------
     # Sub-issue 22: Student & Teacher Schedule Parsing
@@ -179,7 +194,7 @@ class TestUniTrackScraper(unittest.TestCase):
                 "formatia": "933/1",
                 "class_type": "Laborator",
                 "subject": "Interactiunea om-calculator",
-                "teacher": "Conf. COJOCAR Grigoreta",
+                "teacher": "Conf. EXAMPLE Ana",
             }
         ]
         rooms = {

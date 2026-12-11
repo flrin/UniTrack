@@ -1,4 +1,6 @@
 import type { ScheduleItem, StudentConfig } from '../types/student'
+import { parseTeamsSummary } from '../utils/teamsChannel'
+import { readValue, removeValue, writeValue } from './keyValueStore'
 import {
   buildApiUrl,
   clearAuthToken,
@@ -57,6 +59,8 @@ function parseScheduleItem(raw: unknown, index: number): ScheduleItem {
     end_time,
     status,
   } = raw
+  // `teams` is optional: older responses omit it, and malformed values degrade to null.
+  const teams = parseTeamsSummary(raw.teams)
 
   if (
     typeof class_id !== 'string' ||
@@ -75,6 +79,10 @@ function parseScheduleItem(raw: unknown, index: number): ScheduleItem {
     throw new Error(`Malformed schedule item at index ${index}.`)
   }
 
+  // Start and end move with broadcast delays; the timetable values are the fallback.
+  const effectiveStart = isValidTimestamp(raw.effective_start_time) ? raw.effective_start_time : start_time
+  const effectiveEnd = isValidTimestamp(raw.effective_end_time) ? raw.effective_end_time : end_time
+
   return {
     class_id,
     subject,
@@ -84,9 +92,14 @@ function parseScheduleItem(raw: unknown, index: number): ScheduleItem {
     class_type: normalizeOptionalString(class_type),
     target_lat,
     target_lng,
-    start_time,
-    end_time,
+    start_time: effectiveStart,
+    end_time: effectiveEnd,
     status,
+    teams,
+    scheduled_room: typeof raw.scheduled_room === 'string' ? normalizeOptionalString(raw.scheduled_room) : null,
+    delay_minutes:
+      typeof raw.delay_minutes === 'number' && Number.isFinite(raw.delay_minutes) ? raw.delay_minutes : 0,
+    is_cancelled: raw.is_cancelled === true,
   }
 }
 
@@ -117,9 +130,7 @@ export async function saveStudentConfig(
   }
 
   saveAuthToken(authToken)
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
-  }
+  writeValue(CONFIG_STORAGE_KEY, JSON.stringify(config))
 
   const message =
     isRecord(data) && typeof data.message === 'string'
@@ -212,15 +223,12 @@ export async function getOptionalCourses(options?: {
 }
 
 export function clearStudentConfig(): void {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.removeItem(CONFIG_STORAGE_KEY)
-  }
+  removeValue(CONFIG_STORAGE_KEY)
   clearAuthToken()
 }
 
 export function getSavedStudentConfig(): StudentConfig | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null
-  const savedConfig = window.localStorage.getItem(CONFIG_STORAGE_KEY)
+  const savedConfig = readValue(CONFIG_STORAGE_KEY)
   if (!savedConfig) return null
 
   try {
@@ -229,7 +237,7 @@ export function getSavedStudentConfig(): StudentConfig | null {
       return config
     }
   } catch {
-    window.localStorage.removeItem(CONFIG_STORAGE_KEY)
+    removeValue(CONFIG_STORAGE_KEY)
   }
 
   return null

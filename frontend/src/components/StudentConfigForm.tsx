@@ -9,6 +9,10 @@ import {
   STUDENT_CONFIG_ENDPOINT,
 } from '../services/studentService'
 import type { StudentConfig } from '../types/student'
+import type { ElectiveInsight as ElectiveInsightData } from '../types/electiveReview'
+import { getElectiveInsights } from '../services/electiveReviewService'
+import ElectiveInsight from './ElectiveInsight'
+import MicrosoftSignIn from './MicrosoftSignIn'
 
 type OptionalsLoadState = {
   key: string
@@ -18,10 +22,13 @@ type OptionalsLoadState = {
 
 export default function StudentConfigForm({
   onSaved,
+  onBack,
 }: {
   onSaved: (config: StudentConfig) => void
+  onBack: () => void
 }) {
-  const [studentToken, setStudentToken] = useState(() => getAuthToken() ?? '')
+  // The session comes from Microsoft sign-in. Without one, this page only offers that sign-in.
+  const [hasSession] = useState(() => getAuthToken() !== null)
   const [baseGroup, setBaseGroup] = useState(
     () => getSavedStudentConfig()?.group.split('/')[0] ?? '',
   )
@@ -39,6 +46,21 @@ export default function StudentConfigForm({
   })
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
+  // Anonymous elective insights are public, so they load before the student signs in. A failure only hides them.
+  const [insights, setInsights] = useState<Record<string, ElectiveInsightData>>({})
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getElectiveInsights({ signal: controller.signal })
+      .then((items) => {
+        if (controller.signal.aborted) return
+        setInsights(Object.fromEntries(items.map((item) => [item.subject, item])))
+      })
+      .catch(() => {
+        // The insight strip is optional help; the course list still works without it.
+      })
+    return () => controller.abort()
+  }, [])
 
   const groupQuery = isValidBaseGroup(baseGroup)
     ? semiGroup === '1' || semiGroup === '2'
@@ -104,12 +126,6 @@ export default function StudentConfigForm({
     event.preventDefault()
     setError('')
 
-    const trimmedToken = studentToken.trim()
-    if (!trimmedToken) {
-      setError('Enter your student ID token to continue.')
-      return
-    }
-
     if (!isValidBaseGroup(baseGroup)) {
       setError('Enter a valid 3- or 4-digit base group, such as 933 or 1021.')
       return
@@ -127,7 +143,7 @@ export default function StudentConfigForm({
 
     setIsSaving(true)
     try {
-      await saveStudentConfig(STUDENT_CONFIG_ENDPOINT, studentConfig, trimmedToken)
+      await saveStudentConfig(STUDENT_CONFIG_ENDPOINT, studentConfig)
       onSaved(studentConfig)
     } catch (err) {
       setError(
@@ -140,27 +156,38 @@ export default function StudentConfigForm({
     }
   }
 
+  if (!hasSession) {
+    return (
+      <main className="config-page">
+        <section className="config-card page-enter" aria-labelledby="config-title">
+          <div className="page-back">
+            <button className="secondary-button" onClick={onBack} type="button">
+              ← Back
+            </button>
+          </div>
+          <div className="eyebrow">Student sign in</div>
+          <h1 id="config-title">Sign in to continue</h1>
+          <MicrosoftSignIn intro="Sign in with your @stud.ubbcluj.ro account to load your schedule and record attendance." />
+        </section>
+      </main>
+    )
+  }
+
   return (
     <main className="config-page">
-      <section className="config-card" aria-labelledby="config-title">
+      <section className="config-card page-enter" aria-labelledby="config-title">
+        <div className="page-back">
+          <button className="secondary-button" onClick={onBack} type="button">
+            ← Back
+          </button>
+        </div>
         <div className="eyebrow">Student setup</div>
         <h1 id="config-title">Tell us about your schedule</h1>
         <p className="intro">
-          Set your student ID token, subgroup, and electives so UniTrack can load
-          your classes and record attendance.
+          Choose your subgroup and electives so UniTrack can load your classes and record attendance.
         </p>
 
         <form onSubmit={handleSubmit}>
-          <label htmlFor="student-token">Student ID Token</label>
-          <input
-            className="text-input"
-            id="student-token"
-            onChange={(event) => setStudentToken(event.target.value)}
-            placeholder="Paste your student UUID"
-            type="text"
-            value={studentToken}
-          />
-
           <label htmlFor="base-group">Base Group</label>
           <input
             className="text-input"
@@ -217,14 +244,17 @@ export default function StudentConfigForm({
             ) : (
               <div className="course-list">
                 {availableOptionals.map((course) => (
-                  <label className="checkbox-row" key={course}>
-                    <input
-                      checked={optionals.includes(course)}
-                      onChange={() => toggleOptional(course)}
-                      type="checkbox"
-                    />
-                    <span>{course}</span>
-                  </label>
+                  <div className="course-option" key={course}>
+                    <label className="checkbox-row">
+                      <input
+                        checked={optionals.includes(course)}
+                        onChange={() => toggleOptional(course)}
+                        type="checkbox"
+                      />
+                      <span>{course}</span>
+                    </label>
+                    <ElectiveInsight insight={insights[course]} />
+                  </div>
                 ))}
               </div>
             )}

@@ -1,0 +1,289 @@
+/* Bonus points and activity scores (feature 07). Clean Light Blue tokens, no Tailwind, no dark: selectors. */
+
+/* Quick-award pills on the teacher roster */
+.roster .bonus-pill,
+.roster .bonus-custom {
+  background: #f0f9ff;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 13px;
+  margin-right: 6px;
+  cursor: pointer;
+}
+
+.roster .bonus-pill:hover,
+.roster .bonus-custom:hover {
+  background: #e0f2fe;
+}
+
+.roster .bonus-pill:disabled,
+.roster .bonus-custom:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.roster .bonus-feedback {
+  font-size: 13px;
+  margin: 8px 0 0;
+  color: #059669;
+}
+
+.roster .bonus-feedback--error {
+  color: #be123c;
+}
+
+.roster .activity-cell {
+  white-space: nowrap;
+  color: #1e293b;
+  font-weight: 600;
+}
+
+/* Award and log popover, rendered below the roster table */
+.bonus-popover {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 7%);
+  padding: 16px;
+  margin-top: 12px;
+  color: #1e293b;
+}
+
+.bonus-popover-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.bonus-popover-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.bonus-popover-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.bonus-popover-form input {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 14px;
+}
+
+.bonus-popover-form input[type='number'] {
+  width: 110px;
+}
+
+.bonus-popover-form input[type='text'] {
+  min-width: 260px;
+}
+
+.bonus-btn {
+  background: #0ea5e9;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bonus-btn:hover {
+  background: #0284c7;
+}
+
+.bonus-btn:disabled {
+  background: #94a3b8;
+  cursor: not-allowed;
+}
+
+.bonus-btn--ghost {
+  background: transparent;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  padding: 4px 10px;
+  font-weight: 500;
+}
+
+.bonus-btn--ghost:hover {
+  background: #f0f9ff;
+}
+
+.bonus-error {
+  color: #be123c;
+  font-size: 13px;
+  margin: 0;
+  width: 100%;
+}
+
+.bonus-popover h4 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  color: #334155;
+}
+
+.bonus-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bonus-log li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  padding: 6px 0;
+  border-top: 1px solid #f1f5f9;
+}
+
+.bonus-log .bonus-points {
+  font-weight: 700;
+  color: #0369a1;
+  min-width: 56px;
+}
+
+.bonus-log .bonus-points--negative {
+  color: #be123c;
+}
+
+.bonus-log .bonus-voided {
+  color: #94a3b8;
+  text-decoration: line-through;
+}
+
+.bonus-log .bonus-reason {
+  color: #64748b;
+  flex: 1 1 200px;
+}
+
+/* Student: Subject Activity & Scores */
+.activity-scores {
+  margin-top: 16px;
+}
+
+.activity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.activity-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 7%);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.activity-card h3 {
+  margin: 0;
+  font-size: 16px;
+  color: #1e293b;
+}
+
+.activity-total {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: #0ea5e9;
+}
+
+.activity-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.activity-pill {
+  background: #f0f9ff;
+  color: #0369a1;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.activity-empty {
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.activity-log summary {
+  cursor: pointer;
+  color: #0369a1;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.activity-log ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: #334155;
+}
+
+/* Teacher: Subject Activity Totals */
+.activity-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+
+.activity-toolbar label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.activity-toolbar select {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 14px;
+  min-width: 200px;
+}
+
+.activity-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  color: #1e293b;
+  font-size: 14px;
+}
+
+.activity-table th {
+  color: #64748b;
+  padding: 8px;
+}
+
+.activity-table td {
+  padding: 8px;
+  border-top: 1px solid #f1f5f9;
+}

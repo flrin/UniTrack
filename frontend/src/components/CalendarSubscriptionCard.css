@@ -1,0 +1,102 @@
+/* Live calendar subscription (feature 15). Clean Light Blue tokens, no Tailwind, no dark: selectors. */
+
+.calendar-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calendar-feed-note,
+.calendar-feed-danger p {
+  margin: 0;
+  font-size: 13px;
+  color: #475569;
+}
+
+.calendar-feed-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.calendar-feed-url {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.calendar-feed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.calendar-feed-actions button,
+.calendar-feed-subscribe {
+  padding: 6px 10px;
+  border: 1px solid #7dd3fc;
+  border-radius: 8px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.calendar-feed-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.calendar-feed-checklist {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.calendar-feed-danger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fef2f2;
+}
+
+.calendar-feed-regenerate {
+  align-self: flex-start;
+  padding: 6px 10px;
+  border: 1px solid #f87171;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #b91c1c;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.calendar-feed-regenerate:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.calendar-feed-notice,
+.calendar-feed-loading {
+  margin: 0;
+  font-size: 13px;
+  color: #0369a1;
+}
+
+.calendar-feed-error {
+  margin: 0;
+  font-size: 13px;
+  color: #b91c1c;
+}

@@ -1,0 +1,150 @@
+/* Two columns on desktop: the category menu on the left, the active section on the right. */
+.dashboard-shell {
+  align-items: start;
+  display: grid;
+  gap: 24px;
+  grid-template-columns: 200px minmax(0, 1fr);
+  margin: 0 auto;
+  max-width: 1200px;
+}
+
+.section-sidebar {
+  position: sticky;
+  top: 16px;
+}
+
+.section-sidebar-list,
+.section-sidebar-sublist {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.section-sidebar-sublist {
+  animation: section-sidebar-sub-in 180ms ease-out;
+  border-left: 2px solid #e0f2fe;
+  margin: 4px 0 8px;
+  padding-left: 12px;
+}
+
+.section-sidebar-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #334155;
+  cursor: pointer;
+  display: block;
+  font-weight: 600;
+  padding: 10px 12px;
+  text-align: left;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+  width: 100%;
+}
+
+.section-sidebar-button:hover {
+  background: #f1f5f9;
+}
+
+.section-sidebar-button.is-active {
+  background: #e0f2fe;
+  border-color: #bae6fd;
+  color: #0369a1;
+}
+
+.section-sidebar-sub {
+  font-size: 0.92rem;
+  font-weight: 500;
+  padding: 7px 10px;
+}
+
+.section-content {
+  min-width: 0;
+}
+
+.section-panel > * + * {
+  margin-top: 24px;
+}
+
+/* Runs each time a section is shown: the hidden attribute is removed, so the animation restarts. */
+.section-panel:not([hidden]) {
+  animation: section-panel-in 220ms ease-out;
+}
+
+@keyframes section-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes section-sidebar-sub-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-panel:not([hidden]),
+  .section-sidebar-sublist {
+    animation: none;
+  }
+
+  .section-sidebar-button {
+    transition: none;
+  }
+}
+
+/* Phones: the categories become a wrapping row above the content; a category's sections wrap onto their own line below it. */
+@media (max-width: 600px) {
+  .dashboard-shell {
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .section-sidebar {
+    position: static;
+  }
+
+  .section-sidebar-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .section-sidebar-list > li {
+    display: contents;
+  }
+
+  .section-sidebar-button {
+    background: #fff;
+    border-color: #e2e8f0;
+    padding: 8px 12px;
+    width: auto;
+  }
+
+  .section-sidebar-sublist {
+    border-left: none;
+    display: flex;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding-left: 0;
+  }
+}
