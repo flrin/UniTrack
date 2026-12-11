@@ -22,9 +22,11 @@ from models import (
     User,
 )
 
-STUDENT = {"Authorization": "Bearer student-1"}  # group 933/1, elects "Algoritmi"
-TEACHER = {"Authorization": "Bearer teacher-1"}  # Grigoreta Cojocar
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # Ion Popescu
+from auth_support import bearer_value
+
+STUDENT = {"Authorization": bearer_value("student-1")}  # group 933/1, elects "Algoritmi"
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # Grigoreta Cojocar
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # Ion Popescu
 
 
 def _at(days, hour, minute=0):

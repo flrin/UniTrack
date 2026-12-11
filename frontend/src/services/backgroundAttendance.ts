@@ -71,6 +71,19 @@ async function loadPlugin(): Promise<Plugin> {
 }
 
 /**
+ * Native only. Called at sign-out: stops background location so it stops posting with the old session.
+ * The next sync sends the new token, because the tracked token no longer matches.
+ */
+export async function stopBackgroundAttendance(): Promise<void> {
+  if (!isNativeApp() || !trackingStarted) return
+  const BackgroundGeolocation = await loadPlugin()
+  await BackgroundGeolocation.stop()
+  trackingStarted = false
+  trackedClassId = null
+  trackedToken = null
+}
+
+/**
  * Native only. Starts background location while a class is running and stops it when none is.
  * Uses the first active class if several overlap. The foreground heartbeat keeps running alongside.
  */

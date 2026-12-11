@@ -29,12 +29,14 @@ from models import (
     User,
 )
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches the lab s-lab (group 933/1)
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches only s-lab-934
-ALICE = {"Authorization": "Bearer student-1"}  # 933/1, home lab s-lab
-BOB = {"Authorization": "Bearer student-2"}  # 933/2, never checked in
-CAROL = {"Authorization": "Bearer student-3"}  # 934/1, visiting s-lab
-DAN = {"Authorization": "Bearer student-4"}  # 933/1, home lab s-lab
+from auth_support import authed_ws, bearer_value
+
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches the lab s-lab (group 933/1)
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches only s-lab-934
+ALICE = {"Authorization": bearer_value("student-1")}  # 933/1, home lab s-lab
+BOB = {"Authorization": bearer_value("student-2")}  # 933/2, never checked in
+CAROL = {"Authorization": bearer_value("student-3")}  # 934/1, visiting s-lab
+DAN = {"Authorization": bearer_value("student-4")}  # 933/1, home lab s-lab
 
 LAB = "s-lab"
 SUBJECT = "Baze de date"
@@ -420,8 +422,8 @@ class LabQueueVisibilityTests(LabQueueApiBase):
 class LabQueueWebSocketTests(LabQueueApiBase):
     def test_teacher_sees_updates_and_the_called_student_gets_queue_called(self):
         self._attend("student-1", LAB)
-        with self.client.websocket_connect(f"/ws/session/{LAB}?token=teacher-1") as teacher_ws, \
-                self.client.websocket_connect("/ws/user?token=student-1") as alice_ws:
+        with authed_ws(self.client, f"/ws/session/{LAB}", "teacher-1") as teacher_ws, \
+                authed_ws(self.client, "/ws/user", "student-1") as alice_ws:
             joined = self._join(ALICE)
             self.assertEqual(joined.status_code, 201)
             ticket_id = joined.json()["my_ticket"]["id"]

@@ -11,11 +11,12 @@ from bonus_points import normalize_class_type, rollup_by_subject, round_points, 
 from database import Base, get_db
 from main import app
 from models import BonusPointEntry, ClassSession, User
+from auth_support import bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}
-STUDENT = {"Authorization": "Bearer student-1"}
-OTHER_STUDENT = {"Authorization": "Bearer student-2"}
+TEACHER = {"Authorization": bearer_value("teacher-1")}
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}
+STUDENT = {"Authorization": bearer_value("student-1")}
+OTHER_STUDENT = {"Authorization": bearer_value("student-2")}
 
 # Semester weeks for "Baze de date": Curs in week 1, Seminar in week 3, Laborator in week 5.
 CURS_ID = "s-curs"

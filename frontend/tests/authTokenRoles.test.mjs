@@ -66,4 +66,13 @@ describe('auth token per view', () => {
     setLocation('/')
     assert.equal(apiClient.getAuthToken(), 'student-uuid-1')
   })
+
+  it('saves and reads a role token without depending on the view on screen', () => {
+    setLocation('/')
+    apiClient.saveRoleToken('teacher', ' teacher-session ')
+    assert.equal(apiClient.getRoleToken('teacher'), 'teacher-session')
+    assert.equal(apiClient.getAuthToken(), null, 'the student view must not see the teacher session')
+    apiClient.clearRoleToken('teacher')
+    assert.equal(apiClient.getRoleToken('teacher'), null)
+  })
 })

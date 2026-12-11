@@ -13,12 +13,13 @@ from exams import is_valid_scope, resolve_seat, seconds_until, split_tokens
 from main import app
 from models import AttendanceRecord, Classroom, ClassSession, User
 from utils import parse_group_components
+from auth_support import bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches Baze de date and Programare web
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches Arta only
-ALICE = {"Authorization": "Bearer student-1"}  # 933/1
-BOB = {"Authorization": "Bearer student-2"}  # 933/2
-CAROL = {"Authorization": "Bearer student-3"}  # 934/1
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches Baze de date and Programare web
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches Arta only
+ALICE = {"Authorization": bearer_value("student-1")}  # 933/1
+BOB = {"Authorization": bearer_value("student-2")}  # 933/2
+CAROL = {"Authorization": bearer_value("student-3")}  # 934/1
 
 SUBJECT = "Baze de date"
 RETAKE_SUBJECT = "Programare web"

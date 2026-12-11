@@ -16,11 +16,12 @@ from main import app
 from models import AttendanceRecord, Classroom, ClassSession, CourseResource, StoredFile, User
 from signed_urls import make_download_token, verify_download_token
 from storage import get_upload_dir
+from auth_support import bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}
-STUDENT = {"Authorization": "Bearer student-1"}
-OUTSIDER = {"Authorization": "Bearer student-3"}
+TEACHER = {"Authorization": bearer_value("teacher-1")}
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}
+STUDENT = {"Authorization": bearer_value("student-1")}
+OUTSIDER = {"Authorization": bearer_value("student-3")}
 SUBJECT = "Baze de date"
 
 

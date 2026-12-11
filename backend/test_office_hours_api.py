@@ -20,14 +20,16 @@ from office_hours import (
     validate_window,
 )
 
+from auth_support import bearer_value
+
 TZ = ZoneInfo("Europe/Bucharest")
 THURSDAY = 3
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # Grigoreta Cojocar
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # Ion Popescu
-STUDENT = {"Authorization": "Bearer student-1"}  # not in the teacher's classes: the thesis advising case
-OTHER_STUDENT = {"Authorization": "Bearer student-2"}
-THIRD_STUDENT = {"Authorization": "Bearer student-3"}
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # Grigoreta Cojocar
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # Ion Popescu
+STUDENT = {"Authorization": bearer_value("student-1")}  # not in the teacher's classes: the thesis advising case
+OTHER_STUDENT = {"Authorization": bearer_value("student-2")}
+THIRD_STUDENT = {"Authorization": bearer_value("student-3")}
 
 AGENDA = "Thesis chapter 2 feedback"
 TEAMS_URL = "https://teams.microsoft.com/l/meetup-join/office-hours-demo"

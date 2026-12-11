@@ -2,8 +2,8 @@ import { isNativeApp } from '../platform/native'
 import type { AttendanceStatus } from '../types/roster'
 import { readValue, removeValue, writeValue } from './keyValueStore'
 
-// TODO: replace with a real JWT once login exists. FastAPI currently treats
-// the raw Bearer token value as the user's UUID.
+// The Bearer token is a signed session issued after Microsoft sign-in (see backend/session_tokens.py).
+// It is stored per role, so the student and teacher views can be signed in at the same time.
 
 export type AuthRole = 'student' | 'teacher'
 
@@ -38,36 +38,43 @@ export function currentAuthRole(): AuthRole {
   return isTeacherViewLocation() ? 'teacher' : 'student'
 }
 
-function activeStorageKey(): string {
-  return AUTH_TOKEN_STORAGE_KEYS[currentAuthRole()]
-}
-
 export class MissingCredentialsError extends Error {
-  constructor(
-    message = 'Missing student credentials. Enter your student ID token in configuration.',
-  ) {
+  constructor(message = 'Sign in with Microsoft to continue.') {
     super(message)
     this.name = 'MissingCredentialsError'
   }
 }
 
-export function getAuthToken(): string | null {
-  const raw = readValue(activeStorageKey())
+export function getRoleToken(role: AuthRole): string | null {
+  const raw = readValue(AUTH_TOKEN_STORAGE_KEYS[role])
   const trimmed = raw?.trim()
   return trimmed ? trimmed : null
 }
 
-export function saveAuthToken(token: string): void {
+export function saveRoleToken(role: AuthRole, token: string): void {
   const trimmed = token.trim()
   if (trimmed) {
-    writeValue(activeStorageKey(), trimmed)
+    writeValue(AUTH_TOKEN_STORAGE_KEYS[role], trimmed)
   } else {
-    removeValue(activeStorageKey())
+    removeValue(AUTH_TOKEN_STORAGE_KEYS[role])
   }
 }
 
+export function clearRoleToken(role: AuthRole): void {
+  removeValue(AUTH_TOKEN_STORAGE_KEYS[role])
+}
+
+/** The token of the view on screen. */
+export function getAuthToken(): string | null {
+  return getRoleToken(currentAuthRole())
+}
+
+export function saveAuthToken(token: string): void {
+  saveRoleToken(currentAuthRole(), token)
+}
+
 export function clearAuthToken(): void {
-  removeValue(activeStorageKey())
+  clearRoleToken(currentAuthRole())
 }
 
 export function requireAuthToken(explicitToken?: string): string {

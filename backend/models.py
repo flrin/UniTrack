@@ -14,6 +14,8 @@ class User(Base):
     group = Column(String, nullable=True)  # e.g., "933/1"
     optionals = Column(JSON, default=list)  # list of chosen elective subject names
     calendar_token = Column(String, nullable=True, unique=True, index=True)  # secret .ics feed token, never the login UUID
+    entra_oid = Column(String, nullable=True, unique=True, index=True)  # Microsoft Entra object id, set on first link
+    token_version = Column(Integer, nullable=False, default=0, server_default=text("0"))  # bumped on logout
 
 
 class ClassSession(Base):

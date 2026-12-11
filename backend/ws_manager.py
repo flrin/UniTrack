@@ -97,14 +97,12 @@ class ConnectionManager:
 ws_manager = ConnectionManager()
 
 
-async def read_auth_token(websocket: WebSocket, query_token: Optional[str]) -> Optional[str]:
-    """Accepts the socket, then returns the token from the query string or the first auth frame.
+async def read_auth_token(websocket: WebSocket) -> Optional[str]:
+    """Accepts the socket, then waits up to 5 seconds for the first frame {"type": "auth", "token": "<session>"}.
 
-    The first-frame fallback waits up to 5 seconds for {"type": "auth", "token": "<uuid>"}.
+    The token never goes in the URL, so it stays out of proxy and server logs.
     """
     await websocket.accept()
-    if query_token is not None:
-        return query_token.strip() or None
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_FRAME_TIMEOUT_S)
         frame = json.loads(raw)

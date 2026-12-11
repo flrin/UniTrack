@@ -13,11 +13,12 @@ from main import app
 from models import Classroom, ClassSession, RoomOccupancySlot, SessionBroadcast, User
 from session_groups import canonical_session_id, get_sibling_session_ids
 from ws_manager import make_envelope
+from auth_support import authed_ws, bearer_value, session_for
 
-TEACHER = {"Authorization": "Bearer teacher-1"}
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}
-STUDENT = {"Authorization": "Bearer student-1"}
-OUTSIDER = {"Authorization": "Bearer student-3"}
+TEACHER = {"Authorization": bearer_value("teacher-1")}
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}
+STUDENT = {"Authorization": bearer_value("student-1")}
+OUTSIDER = {"Authorization": bearer_value("student-3")}
 
 # Monday 9 Nov 2026, 10:00-12:00 Bucharest = 08:00-10:00 UTC.
 LAB_START = "2026-11-09T08:00:00Z"
@@ -233,7 +234,7 @@ class TestNoticesAndOverrides(BroadcastApiBase):
         item = self.schedule_item(class_id="lec-a", headers=STUDENT)
         self.assertEqual(item["latest_broadcast"]["message"], "Lecture hall changed")
         # Student 2 is in the other subgroup and sees their own session row (lec-b).
-        other = self.schedule_item(class_id="lec-b", headers={"Authorization": "Bearer student-2"})
+        other = self.schedule_item(class_id="lec-b", headers={"Authorization": bearer_value("student-2")})
         self.assertEqual(other["latest_broadcast"]["message"], "Lecture hall changed")
 
 
@@ -362,7 +363,7 @@ class TestPermissionsAndValidation(BroadcastApiBase):
 
 class TestWebSockets(BroadcastApiBase):
     def test_user_channel_receives_broadcast_and_control_frames_work(self):
-        with self.client.websocket_connect("/ws/user?token=student-1") as ws:
+        with authed_ws(self.client, "/ws/user", "student-1") as ws:
             ws.send_json({"type": "ping"})
             self.assertEqual(ws.receive_json(), {"type": "pong"})
 
@@ -377,26 +378,26 @@ class TestWebSockets(BroadcastApiBase):
 
     def test_first_frame_auth_fallback(self):
         with self.client.websocket_connect("/ws/user") as ws:
-            ws.send_json({"type": "auth", "token": "student-1"})
+            ws.send_json({"type": "auth", "token": session_for("student-1")})
             ws.send_json({"type": "ping"})
             self.assertEqual(ws.receive_json(), {"type": "pong"})
 
     def test_bad_token_is_closed_with_4001(self):
-        with self.client.websocket_connect("/ws/user?token=nobody") as ws:
+        with authed_ws(self.client, "/ws/user", "nobody") as ws:
             self.assertEqual(ws.receive_json()["type"], "error")
             with self.assertRaises(WebSocketDisconnect) as closed:
                 ws.receive_json()
         self.assertEqual(closed.exception.code, 4001)
 
     def test_session_channel_rejects_students_outside_the_class(self):
-        with self.client.websocket_connect("/ws/session/s-lab?token=student-3") as ws:
+        with authed_ws(self.client, "/ws/session/s-lab", "student-3") as ws:
             self.assertEqual(ws.receive_json()["detail"], "Forbidden")
             with self.assertRaises(WebSocketDisconnect) as closed:
                 ws.receive_json()
         self.assertEqual(closed.exception.code, 4003)
 
     def test_session_channel_receives_events_and_delete_reverts(self):
-        with self.client.websocket_connect("/ws/session/s-lab?token=student-1") as ws:
+        with authed_ws(self.client, "/ws/session/s-lab", "student-1") as ws:
             created = self.post({
                 "class_id": "s-lab",
                 "category": "cancelled",

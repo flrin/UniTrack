@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, get_db
 from main import app
 from models import ClassSession, User
+from auth_support import bearer_value
 
 SUBJECT = "Interactiunea om-calculator"
 DAY_QUERY = {"date": "2026-11-10", "days": 1}
@@ -88,14 +89,14 @@ class TestTeamsApi(unittest.TestCase):
         return self.client.put(
             "/api/teacher/teams",
             json={"subject": SUBJECT, **payload},
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": bearer_value(token)},
         )
 
     def _schedule(self, student_id):
         response = self.client.get(
             "/api/student/schedule",
             params=DAY_QUERY,
-            headers={"Authorization": f"Bearer {student_id}"},
+            headers={"Authorization": bearer_value(student_id)},
         )
         self.assertEqual(response.status_code, 200, response.text)
         return {item["class_id"]: item for item in response.json()}
@@ -140,7 +141,7 @@ class TestTeamsApi(unittest.TestCase):
         response = self.client.get(
             "/api/teacher/classes",
             params=DAY_QUERY,
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(response.status_code, 200, response.text)
         items = {item["class_id"]: item for item in response.json()}
@@ -149,7 +150,7 @@ class TestTeamsApi(unittest.TestCase):
 
     def test_student_teams_endpoint_lists_resolved_channels_once(self):
         self._put("teacher-1", team_code="x7k9p2q")
-        response = self.client.get("/api/student/teams", headers={"Authorization": "Bearer student-1"})
+        response = self.client.get("/api/student/teams", headers={"Authorization": bearer_value("student-1")})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(response.json()), 1)
         self.assertEqual(response.json()[0]["team_code"], "x7k9p2q")
@@ -158,7 +159,7 @@ class TestTeamsApi(unittest.TestCase):
         first = self._put("teacher-1", team_code="old-code").json()
         second = self._put("teacher-1", team_code="new-code").json()
         self.assertEqual(first["id"], second["id"])
-        listing = self.client.get("/api/teacher/teams", headers={"Authorization": "Bearer teacher-1"}).json()
+        listing = self.client.get("/api/teacher/teams", headers={"Authorization": bearer_value("teacher-1")}).json()
         self.assertEqual(len(listing), 1)
         self.assertEqual(listing[0]["team_code"], "new-code")
 
@@ -192,12 +193,12 @@ class TestTeamsApi(unittest.TestCase):
         channel_id = self._put("teacher-1", team_code="x7k9p2q").json()["id"]
 
         forbidden = self.client.delete(
-            f"/api/teacher/teams/{channel_id}", headers={"Authorization": "Bearer teacher-other"}
+            f"/api/teacher/teams/{channel_id}", headers={"Authorization": bearer_value("teacher-other")}
         )
         self.assertEqual(forbidden.status_code, 403)
 
         deleted = self.client.delete(
-            f"/api/teacher/teams/{channel_id}", headers={"Authorization": "Bearer teacher-1"}
+            f"/api/teacher/teams/{channel_id}", headers={"Authorization": bearer_value("teacher-1")}
         )
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json(), {"message": "Teams channel removed"})

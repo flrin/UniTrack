@@ -14,12 +14,13 @@ from database import Base, get_db
 from electives import average_rating, badge_for_method, common_exam_formats, min_attendance, recommend_percent
 from main import app
 from models import AttendanceRecord, ClassSession, User
+from auth_support import bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches the Programare web sessions
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches Arta only
-ALICE = {"Authorization": "Bearer student-1"}  # lists Programare web, attends it
-BOB = {"Authorization": "Bearer student-2"}  # lists Programare web, never attends
-CAROL = {"Authorization": "Bearer student-3"}  # lists Programare web, only visiting makeup records
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches the Programare web sessions
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches Arta only
+ALICE = {"Authorization": bearer_value("student-1")}  # lists Programare web, attends it
+BOB = {"Authorization": bearer_value("student-2")}  # lists Programare web, never attends
+CAROL = {"Authorization": bearer_value("student-3")}  # lists Programare web, only visiting makeup records
 
 WEB = "Programare web"
 ART = "Arta"

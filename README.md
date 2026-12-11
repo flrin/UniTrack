@@ -30,6 +30,7 @@ npm run open:android
 
 * Android emulator against a local backend: set `UNITRACK_API_URL=http://10.0.2.2:8000` and `UNITRACK_ALLOW_HTTP=1`. Plain HTTP is accepted only with that flag, and the debug build allows cleartext traffic. Release builds never do.
 * iOS needs macOS for CocoaPods and `xcodebuild`. On Windows, use the `iOS build` workflow (`.github/workflows/ios-build.yml`), which builds for the simulator on a macOS runner. Open `mobile/ios/App/App.xcworkspace` on a Mac to run it.
+* Sign-in opens Microsoft in the system browser and returns through `com.unitrack.student://auth/callback` (Android intent filter, iOS `CFBundleURLTypes`). Microsoft cannot redirect to `10.0.2.2`, so testing the apps against Microsoft sign-in needs a public HTTPS API URL. Register that callback URL in Entra, and set `UNITRACK_ENTRA_REDIRECT_URI` to match.
 * Background attendance uses `@transistorsoft/capacitor-background-geolocation`. It is free for development. Release builds need a Transistorsoft licence.
 
 ### Backend
@@ -85,6 +86,14 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 | `ELECTIVE_REVIEW_MIN_ATTENDANCE` | Regular `Present` classes in an optional course that verify a student for a review. Visiting-lab check-ins do not count. At least 1. | 7 |
 | `VITE_API_BASE_URL` | Optional frontend API origin override (leave unset to use same-origin `/api` + Vite proxy) | `""` (same origin) |
 | `UNITRACK_CORS_ORIGINS` | Extra comma-separated origins allowed to call the API from a browser or app WebView (for example `http://192.168.1.20:5173`). `capacitor://localhost`, `https://localhost`, `http://localhost:5173` and `http://127.0.0.1:5173` are always allowed | *None* (the built-in origins only) |
+| `UNITRACK_ENTRA_TENANT_ID` | Directory (tenant) ID of UBB's Microsoft 365 tenant, or of a test tenant. Required for sign-in; without it `/api/auth/entra/login` answers 503 | *None* |
+| `UNITRACK_ENTRA_CLIENT_ID` | Application (client) ID of the app registration. Required for sign-in | *None* |
+| `UNITRACK_ENTRA_CLIENT_SECRET` | Client secret of the app registration. Secret: keep it in the environment, never in the repository | *None* |
+| `UNITRACK_ENTRA_REDIRECT_URI` | The callback URL registered in Entra. It must match the registration exactly, for example `https://api.example.org/api/auth/entra/callback` | `http://localhost:8000/api/auth/entra/callback` |
+| `UNITRACK_ENTRA_REQUIRE_MFA` | Refuse sign-ins whose ID token has no `mfa` method. Set `0` only for a test tenant without MFA | `1` |
+| `UNITRACK_LOGIN_RETURN_URLS` | Comma-separated exact URLs the browser may be sent back to after sign-in (the web callback page, and `com.unitrack.student://auth/callback` for the apps). Other addresses are refused | `http://localhost:5173/auth/callback`, `http://127.0.0.1:5173/auth/callback`, `com.unitrack.student://auth/callback` |
+| `UNITRACK_SESSION_SECRET` | HMAC key that signs session tokens. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without it a random key is used and every session ends on restart | *None* |
+| `UNITRACK_SESSION_HOURS` | Session lifetime. The native background tracker sends the session token with each check-in, so the apps need a long lifetime (720 is about a month). Sessions end early on logout | `24` |
 
 # PROJECT CONTEXT
 **Read this entire document before generating code. Do not hallucinate API endpoints, data models, or tech stack choices. Stick strictly to the architecture, schemas, and contracts defined below.**
@@ -92,7 +101,8 @@ python -m unittest test_scraper.py  # Hits live UBB schedule/room pages; use a t
 ## Project Overview
 A role-based web application for automated university attendance using HTML5 Geolocation. 
 *   **Data Sourcing:** The backend scrapes static university HTML schedules dynamically by academic year, semester, and specialization/year code, and extracts optional courses from PDFs linked on the faculty website.
-*   **Student Configuration:** Students authenticate with their user UUID (`Authorization: Bearer <token>`), enter a 3- or 4-digit base group (e.g., `933` or `1021`) + semi-group (`1` or `2`), and pick from optional courses loaded dynamically from the backend once a valid group is entered.
+*   **Sign-in:** Students and teachers sign in with their UBB Microsoft 365 account (Microsoft Entra ID, OpenID Connect with PKCE). `@stud.ubbcluj.ro` accounts are students and `@ubbcluj.ro` accounts are teachers. The tenant enforces MFA, and the backend checks the `mfa` claim as well. The first sign-in asks for the account's login ID once to link the Microsoft account to the user record. After that, the Microsoft account is the only way in. The API issues a signed session (`Authorization: Bearer <session>`), which logout revokes. A raw user UUID is no longer accepted.
+*   **Student Configuration:** After sign-in, students enter a 3- or 4-digit base group (e.g., `933` or `1021`) + semi-group (`1` or `2`), and pick from optional courses loaded dynamically from the backend once a valid group is entered.
 *   **Tracking Architecture:** We use an **autonomous 60-second Heartbeat strategy** via browser GPS, sharing each GPS fix with the dashboard map while a class window is active. 
 *   **Known Constraint:** On the web, iOS/Android kill background JS execution, so students must keep the tab open and the screen awake. The native student app (`mobile/`) is the exception: during a class window it uses native background location to post check-ins while the phone is locked. That needs the "Always" location permission, and tracking stops when no class is active. Store review justification: location is read only to confirm attendance in a scheduled class.
 *   **Timeline:** 14-day sprint. Speed, simplicity, and strict separation of concerns are mandatory.
