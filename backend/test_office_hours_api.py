@@ -25,7 +25,7 @@ from auth_support import bearer_value
 TZ = ZoneInfo("Europe/Bucharest")
 THURSDAY = 3
 
-TEACHER = {"Authorization": bearer_value("teacher-1")}  # Grigoreta Cojocar
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # Ana Example
 OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # Ion Popescu
 STUDENT = {"Authorization": bearer_value("student-1")}  # not in the teacher's classes: the thesis advising case
 OTHER_STUDENT = {"Authorization": bearer_value("student-2")}
@@ -72,7 +72,7 @@ class OfficeHoursApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),
@@ -203,7 +203,7 @@ class OfficeHourSlotTests(OfficeHoursApiBase):
         slot = self._first_open_slot()
         booked = self._book(slot, headers=STUDENT)
         self.assertEqual(booked.status_code, 201, booked.text)
-        self.assertEqual(booked.json()["teacher_name"], "Grigoreta Cojocar")
+        self.assertEqual(booked.json()["teacher_name"], "Ana Example")
         self.assertEqual(booked.json()["location_detail"], "DC508 (Univ Dimitrie Cantemir)")
 
         taken = self._book(slot, headers=OTHER_STUDENT)
@@ -257,7 +257,7 @@ class OfficeHourInviteTests(OfficeHoursApiBase):
         self.assertIn("METHOD:REQUEST", body)
         self.assertIn(f"DTSTART:{start.strftime('%Y%m%dT%H%M%SZ')}", body)
         self.assertIn(f"DTEND:{(start + timedelta(minutes=15)).strftime('%Y%m%dT%H%M%SZ')}", body)
-        self.assertIn("SUMMARY:Office Hours: Grigoreta Cojocar & Alice Doe", body)
+        self.assertIn("SUMMARY:Office Hours: Ana Example & Alice Doe", body)
         self.assertIn("LOCATION:DC508 (Univ Dimitrie Cantemir)", body)
         self.assertIn(f"Agenda: {AGENDA}", body)
         self.assertIn("STATUS:CONFIRMED", body)
@@ -402,7 +402,7 @@ class OfficeHourPureTests(unittest.TestCase):
         ics = build_booking_ics(
             booking_id="b-9",
             slot_start=datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc),
-            teacher_name="Grigoreta Cojocar",
+            teacher_name="Ana Example",
             student_name="Alice Doe",
             location="DC508 (Univ Dimitrie Cantemir)",
             agenda="Chapter 2, part; one " + "long " * 30,

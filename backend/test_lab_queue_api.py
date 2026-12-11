@@ -103,15 +103,15 @@ class LabQueueApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),
                     User(id="student-3", name="Carol Vale", role="student", group="934/1", optionals=[]),
                     User(id="student-4", name="Dan Ion", role="student", group="933/1", optionals=[]),
-                    _session(LAB, "933/1", "Grigoreta Cojocar", now),
+                    _session(LAB, "933/1", "Ana Example", now),
                     _session("s-lab-934", "934/1", "Ion Popescu", now),
-                    _session("s-curs", "933/1", "Grigoreta Cojocar", now, class_type="Curs"),
+                    _session("s-curs", "933/1", "Ana Example", now, class_type="Curs"),
                     LabMilestoneDefinition(
                         id="m-lab1",
                         teacher_id="teacher-1",

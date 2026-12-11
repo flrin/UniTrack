@@ -20,7 +20,7 @@ const RES_TEACHER = {
   resource_type: 'lab_sheet',
   title: 'Laborator 3',
   description: null,
-  author_name: 'Grigoreta Cojocar',
+  author_name: 'Ana Example',
   author_role: 'teacher',
   author_attended_session: false,
   is_teacher_verified: true,

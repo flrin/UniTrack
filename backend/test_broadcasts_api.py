@@ -78,7 +78,7 @@ class BroadcastApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),
@@ -94,7 +94,7 @@ class BroadcastApiBase(unittest.TestCase):
                                       day_of_week=0, start_minute=600, end_minute=720,
                                       frequency="", subject="Baze de date"),
                     _session_row("s-lab", "Baze de date", LAB_START, LAB_END, "933/1",
-                                 "DC508", "Grigoreta Cojocar", "Laborator"),
+                                 "DC508", "Ana Example", "Laborator"),
                 ]
             )
             db.commit()
@@ -213,8 +213,8 @@ class TestNoticesAndOverrides(BroadcastApiBase):
         db = self.SessionLocal()
         try:
             db.add_all([
-                _session_row("lec-a", "Algebra", LAB_START, LAB_END, "933/1", None, "Grigoreta Cojocar", "Curs"),
-                _session_row("lec-b", "Algebra", LAB_START, LAB_END, "933/2", None, "Grigoreta Cojocar", "Curs"),
+                _session_row("lec-a", "Algebra", LAB_START, LAB_END, "933/1", None, "Ana Example", "Curs"),
+                _session_row("lec-b", "Algebra", LAB_START, LAB_END, "933/2", None, "Ana Example", "Curs"),
             ])
             db.commit()
             sibling_db = self.SessionLocal()

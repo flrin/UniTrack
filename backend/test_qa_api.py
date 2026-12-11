@@ -43,7 +43,7 @@ def _session(session_id, class_type, now):
         required_group="933/1",
         is_optional=False,
         room="DC508",
-        teacher_name="Grigoreta Cojocar",
+        teacher_name="Ana Example",
         frequency="",
         class_type=class_type,
     )
@@ -120,7 +120,7 @@ class QAApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),

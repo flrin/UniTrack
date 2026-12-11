@@ -47,7 +47,7 @@ const BOOKING_RAW = {
   id: 'b-1',
   rule_id: 'rule-1',
   teacher_id: 'teacher-1',
-  teacher_name: 'Grigoreta Cojocar',
+  teacher_name: 'Ana Example',
   student_id: 'student-1',
   student_name: 'Alice Doe',
   slot_start: '2030-01-03T12:00:00Z',
@@ -174,11 +174,11 @@ describe('Office hours booking', () => {
 
     it('tells the other party who cancelled', () => {
       const notice = rules.cancellationNotice(
-        { slotStart: '2030-01-03T12:00:00Z', teacherName: 'Grigoreta Cojocar', studentName: 'Alice Doe' },
+        { slotStart: '2030-01-03T12:00:00Z', teacherName: 'Ana Example', studentName: 'Alice Doe' },
         'teacher',
       )
       assert.equal(notice.title, 'Consultation cancelled')
-      assert.match(notice.body, /Grigoreta Cojocar cancelled/)
+      assert.match(notice.body, /Ana Example cancelled/)
     })
   })
 

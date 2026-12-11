@@ -75,16 +75,16 @@ class BonusPointApiBase(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-2", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Roe", role="student", group="933/2", optionals=[]),
                     _session_row(CURS_ID, "Baze de date", "2026-10-05T08:00:00Z", "933/1",
-                                 "DC508", "Grigoreta Cojocar", "Curs"),
+                                 "DC508", "Ana Example", "Curs"),
                     _session_row(SEMINAR_ID, "Baze de date", "2026-10-19T08:00:00Z", "933/1",
-                                 "DC508", "Grigoreta Cojocar", "Seminar"),
+                                 "DC508", "Ana Example", "Seminar"),
                     _session_row(LAB_ID, "Baze de date", "2026-11-02T08:00:00Z", "933/1",
-                                 "DC508", "Grigoreta Cojocar", "Laborator"),
+                                 "DC508", "Ana Example", "Laborator"),
                     _session_row(ALGO_ID, "Algoritmi", "2026-11-03T08:00:00Z", "934/1",
                                  "D101", "Ion Popescu", "Laborator"),
                 ]

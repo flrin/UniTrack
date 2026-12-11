@@ -63,17 +63,17 @@ class TestTeamsApi(unittest.TestCase):
         try:
             db.add_all(
                 [
-                    User(id="teacher-1", name="Grigoreta Cojocar", role="teacher", group="", optionals=[]),
+                    User(id="teacher-1", name="Ana Example", role="teacher", group="", optionals=[]),
                     User(id="teacher-other", name="Ion Popescu", role="teacher", group="", optionals=[]),
                     User(id="student-1", name="Alice Doe", role="student", group="933/1", optionals=[]),
                     User(id="student-2", name="Bob Smith", role="student", group="933/2", optionals=[]),
                     # Lecture for the whole base group, taught by teacher-1.
-                    _session("curs-933", "Curs", "933", "Grigoreta Cojocar", 8),
+                    _session("curs-933", "Curs", "933", "Ana Example", 8),
                     # Labs per subgroup. Lab 933/1 is taught by teacher-1, lab 933/2 by teacher-other.
-                    _session("lab-933-1", "Laborator", "933/1", "Grigoreta Cojocar", 10),
+                    _session("lab-933-1", "Laborator", "933/1", "Ana Example", 10),
                     _session("lab-933-2", "Laborator", "933/2", "Ion Popescu", 12),
                     # Seminar for subgroup 933/1 (student-1's schedule), taught by teacher-1.
-                    _session("sem-933-1", "Seminar", "933/1", "Grigoreta Cojocar", 14),
+                    _session("sem-933-1", "Seminar", "933/1", "Ana Example", 14),
                 ]
             )
             db.commit()
@@ -132,8 +132,8 @@ class TestTeamsApi(unittest.TestCase):
     def test_other_teachers_channel_does_not_leak_into_sessions(self):
         # Only teacher-1 configures a lab channel. Ion's lab for 933/2 must stay empty,
         # because teacher identity is checked before specificity.
-        self._put("teacher-1", class_type="Laborator", team_code="grigoreta-lab")
-        self.assertEqual(self._schedule("student-1")["lab-933-1"]["teams"]["team_code"], "grigoreta-lab")
+        self._put("teacher-1", class_type="Laborator", team_code="ana-lab")
+        self.assertEqual(self._schedule("student-1")["lab-933-1"]["teams"]["team_code"], "ana-lab")
         self.assertIsNone(self._schedule("student-2")["lab-933-2"]["teams"])
 
     def test_teacher_classes_carry_resolved_teams(self):

@@ -53,7 +53,7 @@ The backend features an automated scraping and ingestion pipeline (`scraper.py`)
   python scraper.py
   ```
 - **API endpoints:**
-  - `POST /api/seed`: Trigger initial scraping & database seeding on demand (creates default `John Doe` student and `Grigoreta Cojocar` teacher accounts if absent).
+  - `POST /api/seed`: Trigger initial scraping & database seeding on demand (creates default `John Doe` student and `Ana Example` teacher accounts if absent).
   - `POST /api/schedule/refresh`: Refresh schedules and classrooms for all active specialization/year codes while preserving existing student attendance records.
 
 #### Running Backend Tests
@@ -208,7 +208,7 @@ Do not invent fields. Use these exact structures for database rows and frontend 
   "required_group": "933/1",   // Can be base group ("933"), semi-group ("933/1"), or year ("IE3")
   "is_optional": false,
   "room": "DC508",             // Optional classroom shortcode
-  "teacher_name": "Conf. COJOCAR Grigoreta",
+  "teacher_name": "Conf. EXAMPLE Ana",
   "frequency": "",             // "sapt. 1", "sapt. 2", or empty for weekly
   "class_type": "Laborator"    // "Curs", "Laborator", "Seminar"
 }
@@ -713,7 +713,7 @@ Frontend and Backend teams must adhere to these exact endpoints and payloads.
 
 * **Seed Database:**
   * **Endpoint:** `POST /api/seed`
-  * **Backend Logic:** Triggers the scraper and database seeding pipeline on demand. Seeds classrooms, 14-week sessions, and default test users (`John Doe`, group `933/1` student; `Grigoreta Cojocar` teacher). During `Jul–Sep` without `ACADEMIC_SEMESTER` set, returns `{"status": "skipped", "reason": "non-academic period (Jul-Sep)", ...}`.
+  * **Backend Logic:** Triggers the scraper and database seeding pipeline on demand. Seeds classrooms, 14-week sessions, and default test users (`John Doe`, group `933/1` student; `Ana Example` teacher). During `Jul–Sep` without `ACADEMIC_SEMESTER` set, returns `{"status": "skipped", "reason": "non-academic period (Jul-Sep)", ...}`.
   * **Response (200 OK):**
     ```json
     {
