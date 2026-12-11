@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, get_db
 from main import app
 from models import AttendanceRecord, ClassSession, User
+from auth_support import bearer_value
 
 
 class TestTeacherApi(unittest.TestCase):
@@ -173,13 +174,13 @@ class TestTeacherApi(unittest.TestCase):
 
     def test_classes_requires_teacher_role(self):
         resp = self.client.get(
-            "/api/teacher/classes", headers={"Authorization": "Bearer student-1"}
+            "/api/teacher/classes", headers={"Authorization": bearer_value("student-1")}
         )
         self.assertEqual(resp.status_code, 403)
 
     def test_classes_returns_only_assigned_classes(self):
         resp = self.client.get(
-            "/api/teacher/classes", headers={"Authorization": "Bearer teacher-1"}
+            "/api/teacher/classes", headers={"Authorization": bearer_value("teacher-1")}
         )
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
@@ -206,7 +207,7 @@ class TestTeacherApi(unittest.TestCase):
     def test_classes_date_filtering(self):
         resp = self.client.get(
             "/api/teacher/classes?date=2026-11-10&days=1",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
@@ -229,7 +230,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.get(
                 "/api/teacher/roster/cls-cojocar-lab",
-                headers={"Authorization": "Bearer student-1"},
+                headers={"Authorization": bearer_value("student-1")},
             ).status_code,
             403,
         )
@@ -237,7 +238,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.get(
                 "/api/teacher/roster/non-existent-cls",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
             ).status_code,
             404,
         )
@@ -245,7 +246,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.get(
                 "/api/teacher/roster/cls-other-teacher",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
             ).status_code,
             403,
         )
@@ -253,7 +254,7 @@ class TestTeacherApi(unittest.TestCase):
     def test_roster_student_matching_subgroup(self):
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -266,7 +267,7 @@ class TestTeacherApi(unittest.TestCase):
     def test_roster_student_matching_base_group(self):
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-course",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -279,7 +280,7 @@ class TestTeacherApi(unittest.TestCase):
     def test_roster_student_matching_elective(self):
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-elective",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -292,7 +293,7 @@ class TestTeacherApi(unittest.TestCase):
     def test_roster_missing_attendance_is_pending(self):
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -322,7 +323,7 @@ class TestTeacherApi(unittest.TestCase):
 
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -366,7 +367,7 @@ class TestTeacherApi(unittest.TestCase):
 
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -398,7 +399,7 @@ class TestTeacherApi(unittest.TestCase):
 
         resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         roster = resp.json()
@@ -423,7 +424,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer student-1"},
+                headers={"Authorization": bearer_value("student-1")},
                 json={"class_id": "cls-cojocar-lab", "student_id": "student-1"},
             ).status_code,
             403,
@@ -432,7 +433,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={"class_id": "non-existent", "student_id": "student-1"},
             ).status_code,
             404,
@@ -441,7 +442,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={"class_id": "cls-other-teacher", "student_id": "student-1"},
             ).status_code,
             403,
@@ -450,7 +451,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={"class_id": "cls-cojocar-lab", "student_id": "non-existent"},
             ).status_code,
             404,
@@ -459,7 +460,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={"class_id": "cls-cojocar-lab", "student_id": "teacher-other"},
             ).status_code,
             400,
@@ -468,7 +469,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={"class_id": "cls-cojocar-lab"},
             ).status_code,
             422,
@@ -477,7 +478,7 @@ class TestTeacherApi(unittest.TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/teacher/override",
-                headers={"Authorization": "Bearer teacher-1"},
+                headers={"Authorization": bearer_value("teacher-1")},
                 json={
                     "class_id": "cls-cojocar-lab",
                     "student_id": "student-1",
@@ -491,7 +492,7 @@ class TestTeacherApi(unittest.TestCase):
         # 1. Override new record using student_id
         resp = self.client.post(
             "/api/teacher/override",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
             json={"class_id": "cls-cojocar-lab", "student_id": "student-1"},
         )
         self.assertEqual(resp.status_code, 200)
@@ -514,7 +515,7 @@ class TestTeacherApi(unittest.TestCase):
         # 2. Student fires GPS heartbeat far away (out of radius)
         checkin_resp = self.client.post(
             "/api/student/checkin",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={
                 "class_id": "cls-cojocar-lab",
                 "user_lat": 0.0,
@@ -528,7 +529,7 @@ class TestTeacherApi(unittest.TestCase):
         # 3. Roster polling reflects overridden status and does not mark as stale
         roster_resp = self.client.get(
             "/api/teacher/roster/cls-cojocar-lab",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(roster_resp.status_code, 200)
         s1 = next(s for s in roster_resp.json() if s["id"] == "student-1")
@@ -539,7 +540,7 @@ class TestTeacherApi(unittest.TestCase):
         # Override using user_id instead of student_id
         resp = self.client.post(
             "/api/teacher/override",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
             json={"class_id": "cls-cojocar-lab", "user_id": "student-3"},
         )
         self.assertEqual(resp.status_code, 200)
@@ -601,7 +602,7 @@ class TestTeacherApi(unittest.TestCase):
 
         resp = self.client.get(
             "/api/teacher/classes?date=2026-11-10&days=1",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
@@ -618,7 +619,7 @@ class TestTeacherApi(unittest.TestCase):
         # Roster for this consolidated course should include all students in year IE3 (both 933/1 and 933/2)
         roster_resp = self.client.get(
             f"/api/teacher/roster/{course['class_id']}",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         self.assertEqual(roster_resp.status_code, 200)
         roster = roster_resp.json()
@@ -630,7 +631,7 @@ class TestTeacherApi(unittest.TestCase):
         # Manual override on this consolidated course
         override_resp = self.client.post(
             "/api/teacher/override",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
             json={"class_id": course["class_id"], "student_id": "student-2", "status": "Present"},
         )
         self.assertEqual(override_resp.status_code, 200)
@@ -638,7 +639,7 @@ class TestTeacherApi(unittest.TestCase):
         # Roster reflects the override
         roster_resp2 = self.client.get(
             f"/api/teacher/roster/{course['class_id']}",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
         )
         s2 = next(s for s in roster_resp2.json() if s["id"] == "student-2")
         self.assertEqual(s2["status"], "Present")

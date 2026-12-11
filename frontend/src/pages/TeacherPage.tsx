@@ -19,7 +19,6 @@ import TeacherTeamsPanel from '../components/TeacherTeamsPanel'
 import TeamsChannelBadge from '../components/TeamsChannelBadge'
 import SectionLayout from '../components/SectionLayout'
 import { useRosterPolling } from '../hooks/useRosterPolling'
-import { clearAuthToken } from '../services/apiClient'
 import { getTeacherClasses, overrideAttendance } from '../services/teacherService'
 import type { TeacherClass } from '../types/teacher'
 import { findCurrentClass } from '../utils/scheduleTime'
@@ -106,8 +105,8 @@ export default function TeacherPage({ onLogout }: Props) {
     }
   }
 
+  // App ends the server session and clears the teacher token, so the token is read there first.
   const handleLogout = () => {
-    clearAuthToken()
     onLogout()
   }
 

@@ -14,13 +14,14 @@ from main import app
 from models import AttendanceRecord, ClassSession, LivePoll, QuizResponse, User
 from polls import option_counts, score_quiz, voter_hash
 from schemas import PollCreatePayload
+from auth_support import authed_ws, bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches s-curs and s-sem
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches nothing in these classes
-ALICE = {"Authorization": "Bearer student-1"}  # 933/1, Present in s-curs
-BOB = {"Authorization": "Bearer student-2"}  # 933/2, never checked in
-CAROL = {"Authorization": "Bearer student-3"}  # visiting only: a makeup record in s-sem
-DAN = {"Authorization": "Bearer student-4"}  # 933/1, Present in s-curs
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches s-curs and s-sem
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches nothing in these classes
+ALICE = {"Authorization": bearer_value("student-1")}  # 933/1, Present in s-curs
+BOB = {"Authorization": bearer_value("student-2")}  # 933/2, never checked in
+CAROL = {"Authorization": bearer_value("student-3")}  # visiting only: a makeup record in s-sem
+DAN = {"Authorization": bearer_value("student-4")}  # 933/1, Present in s-curs
 
 CURS = "s-curs"
 SEM = "s-sem"
@@ -361,7 +362,7 @@ class PollFlowTests(PollApiBase):
 
 class PollWebSocketTests(PollApiBase):
     def test_checked_in_students_are_told_when_a_poll_opens(self):
-        with self.client.websocket_connect("/ws/user?token=student-1") as alice_ws:
+        with authed_ws(self.client, "/ws/user", "student-1") as alice_ws:
             created = self._create({
                 "class_id": CURS,
                 "mode": "poll",

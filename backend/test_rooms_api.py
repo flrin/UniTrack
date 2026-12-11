@@ -23,6 +23,7 @@ from scraper import (
     sync_classrooms_and_occupancy,
 )
 from utils import build_room_timetable_url, classify_building_group
+from auth_support import bearer_value
 
 ROOM_PAGE_HTML = """
 <html><body>
@@ -321,7 +322,7 @@ class TestFreeRoomsApi(unittest.TestCase):
 
     def _get(self, params, token="student-1"):
         return self.client.get(
-            "/api/rooms/free", params={"at": self.AT, **params}, headers={"Authorization": f"Bearer {token}"}
+            "/api/rooms/free", params={"at": self.AT, **params}, headers={"Authorization": bearer_value(token)}
         )
 
     def test_free_rooms_for_now(self):
@@ -362,7 +363,7 @@ class TestFreeRoomsApi(unittest.TestCase):
         response = self.client.get(
             "/api/rooms/free",
             params={"at": "2026-07-15T07:00:00Z"},
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
@@ -380,14 +381,14 @@ class TestFreeRoomsApi(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_all_rooms_omits_excluded(self):
-        response = self.client.get("/api/rooms/all", headers={"Authorization": "Bearer student-1"})
+        response = self.client.get("/api/rooms/all", headers={"Authorization": bearer_value("student-1")})
         self.assertEqual(response.status_code, 200)
         codes = [item["room_code"] for item in response.json()]
         self.assertNotIn("V1", codes)
         self.assertIn("DC508", codes)
 
     def test_sync_is_teacher_only(self):
-        response = self.client.post("/api/rooms/sync", headers={"Authorization": "Bearer student-1"})
+        response = self.client.post("/api/rooms/sync", headers={"Authorization": bearer_value("student-1")})
         self.assertEqual(response.status_code, 403)
 
 

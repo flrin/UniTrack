@@ -25,6 +25,8 @@ from news_scraper import (
     refresh_faculty_news,
 )
 
+from auth_support import bearer_value
+
 LISTING_URL = "https://www.cs.ubbcluj.ro/anunturi/"
 RSS_URL = "https://www.cs.ubbcluj.ro/anunturi/feed/"
 
@@ -342,7 +344,7 @@ class TestNewsApi(unittest.TestCase):
         app.dependency_overrides.clear()
 
     def _auth(self, token="student-1"):
-        return {"Authorization": f"Bearer {token}"}
+        return {"Authorization": bearer_value(token)}
 
     def test_requires_bearer_token(self):
         response = self.client.get("/api/news")

@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, get_db
 from main import app
 from models import ClassSession, TravelTimeCache, User
+from auth_support import bearer_value
 
 CANTEMIR = (46.7729, 23.6213, "Univ Dimitrie Cantemir, etaj 5")
 MATHEMATICA = (46.7766, 23.5938, "Cladirea Mathematica")
@@ -85,7 +86,7 @@ class TestCommuteApi(unittest.TestCase):
     def _get(self, params=None):
         query = {"date": DAY, **(params or {})}
         return self.client.get(
-            "/api/student/commutes", params=query, headers={"Authorization": "Bearer student-1"}
+            "/api/student/commutes", params=query, headers={"Authorization": bearer_value("student-1")}
         )
 
     def test_cantemir_to_mathematica_uses_heuristic_bus(self):

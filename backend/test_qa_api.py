@@ -16,13 +16,14 @@ from models import AttendanceRecord, ClassSession, QAQuestion, QAUpvoteDigest, U
 from polls import voter_hash
 from qa import normalize_body, voter_digest, wall_sort_key
 from schemas import QACreatePayload
+from auth_support import authed_ws, bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches s-curs and s-sem
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches neither class
-ALICE = {"Authorization": "Bearer student-1"}  # 933/1, Present in s-curs
-BOB = {"Authorization": "Bearer student-2"}  # 933/2, never checked in
-CAROL = {"Authorization": "Bearer student-3"}  # visiting only: a makeup record in s-sem
-DAN = {"Authorization": "Bearer student-4"}  # 933/1, Present in s-curs
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches s-curs and s-sem
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches neither class
+ALICE = {"Authorization": bearer_value("student-1")}  # 933/1, Present in s-curs
+BOB = {"Authorization": bearer_value("student-2")}  # 933/2, never checked in
+CAROL = {"Authorization": bearer_value("student-3")}  # visiting only: a makeup record in s-sem
+DAN = {"Authorization": bearer_value("student-4")}  # 933/1, Present in s-curs
 
 CURS = "s-curs"
 SEM = "s-sem"
@@ -306,7 +307,7 @@ class QAFlowTests(QAApiBase):
 
 class QAWebSocketTests(QAApiBase):
     def test_the_class_channel_hears_posts_upvotes_and_moderation(self):
-        with self.client.websocket_connect("/ws/session/s-curs?token=student-1") as alice_ws:
+        with authed_ws(self.client, "/ws/session/s-curs", "student-1") as alice_ws:
             question = self._ask("Live?").json()
             created = alice_ws.receive_json()
             self._upvote(question["id"], DAN)

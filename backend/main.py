@@ -9,16 +9,19 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict
 from typing import Dict, List, Literal, Optional, Set, Tuple
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import Depends, File, FastAPI, HTTPException, Header, Query, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import entra_auth
+import session_tokens
 from commute import build_commute_legs
 from database import Base, SessionLocal, engine, get_db
 from bonus_points import normalize_class_type, rollup_by_subject, round_points, subject_key, unique_subjects
@@ -261,6 +264,14 @@ def _add_missing_columns() -> None:
     # Idempotent. Gives existing databases the unique index that unique=True creates on new ones.
     with engine.begin() as connection:
         connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_calendar_token ON users (calendar_token)"))
+    if "entra_oid" not in user_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE users ADD COLUMN entra_oid VARCHAR"))
+    with engine.begin() as connection:
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_entra_oid ON users (entra_oid)"))
+    if "token_version" not in user_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
 
 
 _add_missing_columns()
@@ -334,15 +345,32 @@ app.add_middleware(
 # Auth
 # ---------------------------------------------------------------------------
 
-# TODO: Replace with real JWT verification once Developer 1's auth module is merged.
-# For now, treats the raw Bearer token value as the user's UUID.
-def get_current_user_id(authorization: Optional[str] = Header(None)) -> str:
+def _session_user(db: Session, token: str) -> Optional[User]:
+    """The user a session token belongs to, or None if it is forged, expired, logged out, or unknown."""
+    claims = session_tokens.verify_session(token)
+    if claims is None:
+        return None
+    user: Optional[User] = db.get(User, claims["sub"])
+    if user is None or claims["ver"] != user.token_version:
+        return None
+    return user
+
+
+def get_current_user_id(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
-    user_id = authorization.removeprefix("Bearer ").strip()
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
-    return user_id
+    token = authorization.removeprefix("Bearer ").strip()
+    claims = session_tokens.verify_session(token) if token else None
+    if claims is None:
+        raise HTTPException(status_code=401, detail="Sign in again")
+    user: Optional[User] = db.get(User, claims["sub"])
+    if user is not None and claims["ver"] != user.token_version:
+        raise HTTPException(status_code=401, detail="Sign in again")
+    # An unknown user id passes here so each route answers with its own 404, as before.
+    return claims["sub"]
 
 
 def get_current_teacher(
@@ -367,6 +395,98 @@ def get_current_student(
     if user.role != "student":
         raise HTTPException(status_code=403, detail="Only students can access this resource")
     return user
+
+
+# --- Microsoft Entra ID sign-in (see entra_auth.py). The browser goes API -> Microsoft -> API -> frontend.
+# The frontend gets its result in the URL fragment, which the browser never sends to a server.
+
+
+class EntraLinkPayload(BaseModel):
+    link: str
+    user_id: str
+
+
+def _login_redirect(return_url: str, fragment: Dict[str, str]) -> RedirectResponse:
+    return RedirectResponse(f"{return_url}#{urlencode(fragment)}", status_code=302)
+
+
+@app.get("/api/auth/entra/login")
+def entra_login(return_url: str = Query(..., alias="return")):
+    try:
+        url = entra_auth.begin_login(entra_auth.load_config(), return_url)
+    except entra_auth.EntraNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except entra_auth.EntraError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/api/auth/entra/callback")
+def entra_callback(
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    state_claims = entra_auth.read_state(state) if state else None
+    if state_claims is None:
+        raise HTTPException(status_code=400, detail="The sign-in link expired. Start again from the login page.")
+    return_url = state_claims["ret"]
+    try:
+        if error or not code:
+            raise entra_auth.EntraError("Microsoft sign-in was cancelled")
+        identity, return_url = entra_auth.complete_login(entra_auth.load_config(), code, state)
+        user: Optional[User] = db.execute(select(User).where(User.entra_oid == identity.oid)).scalar_one_or_none()
+        if user is None:
+            # First sign-in with this Microsoft account: the user pastes their login ID to link it.
+            return _login_redirect(
+                return_url,
+                {"link": entra_auth.make_link_token(identity), "role": identity.role},
+            )
+        if user.role != identity.role:
+            raise entra_auth.EntraError("This account has a different role. Contact your administrator.")
+        return _login_redirect(
+            return_url,
+            {"session": session_tokens.issue_session(user.id, user.token_version), "role": user.role},
+        )
+    except entra_auth.EntraError as exc:
+        return _login_redirect(return_url, {"error": str(exc)})
+
+
+@app.post("/api/auth/entra/link")
+def entra_link(payload: EntraLinkPayload, db: Session = Depends(get_db)):
+    claims = entra_auth.read_link_token(payload.link)
+    if claims is None:
+        raise HTTPException(status_code=401, detail="The sign-in link expired. Sign in with Microsoft again.")
+    user_id = payload.user_id.strip()
+    user: Optional[User] = db.get(User, user_id) if user_id else None
+    if user is None or user.role != claims["role"]:
+        raise HTTPException(status_code=404, detail="No matching account for this sign-in")
+    try:
+        result = db.execute(
+            update(User)
+            .where(User.id == user.id, User.entra_oid.is_(None))
+            .values(entra_oid=claims["oid"])
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="This account is already linked to a Microsoft account")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This Microsoft account is already linked to another account")
+    db.refresh(user)
+    return {"token": session_tokens.issue_session(user.id, user.token_version), "role": user.role}
+
+
+@app.post("/api/auth/logout")
+def logout(user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
+    """Ends every session for this user: bumps token_version, so tokens issued before now stop working."""
+    user: Optional[User] = db.get(User, user_id)
+    if user is not None:
+        user.token_version += 1
+        db.commit()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1965,7 +2085,7 @@ def download_file(
             raise HTTPException(status_code=401, detail="Download link is invalid or has expired")
         user_id = grant_user_id
     else:
-        user_id = get_current_user_id(authorization)
+        user_id = get_current_user_id(authorization, db)
     user: Optional[User] = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="Unknown user")
@@ -4899,7 +5019,7 @@ def download_office_hour_invite(
             raise HTTPException(status_code=401, detail="Invite link is invalid or has expired")
         user_id = grant_user_id
     else:
-        user_id = get_current_user_id(authorization)
+        user_id = get_current_user_id(authorization, db)
     booking = _participant_booking(db, booking_id, user_id)
     teacher, student = _office_hour_participants(db, booking)
     ics = build_booking_ics(
@@ -5210,11 +5330,10 @@ def get_calendar_feed(feed_token: str, db: Session = Depends(get_db)):
 @app.websocket("/ws/user")
 async def ws_user(
     websocket: WebSocket,
-    token: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    token = await read_auth_token(websocket, token)
-    user: Optional[User] = db.get(User, token) if token else None
+    token = await read_auth_token(websocket)
+    user: Optional[User] = _session_user(db, token) if token else None
     db.close()  # release the connection now; the socket can stay open for hours
     if user is None:
         await reject(websocket, UNAUTHORIZED_CODE)
@@ -5231,11 +5350,10 @@ async def ws_user(
 async def ws_session(
     websocket: WebSocket,
     class_id: str,
-    token: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    token = await read_auth_token(websocket, token)
-    user: Optional[User] = db.get(User, token) if token else None
+    token = await read_auth_token(websocket)
+    user: Optional[User] = _session_user(db, token) if token else None
     if user is None:
         db.close()
         await reject(websocket, UNAUTHORIZED_CODE)

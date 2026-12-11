@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, get_db
 from main import app
 from models import AttendanceRecord, ClassSession, User
+from auth_support import bearer_value
 
 
 class TestStudentApi(unittest.TestCase):
@@ -166,9 +167,16 @@ class TestStudentApi(unittest.TestCase):
             ).status_code,
             401,
         )
+        # A raw id is not a session token. A session for an unknown user gets the route's own 404.
         self.assertEqual(
             self.client.get(
                 "/api/student/schedule", headers={"Authorization": "Bearer unknown-id"}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/student/schedule", headers={"Authorization": bearer_value("unknown-id")}
             ).status_code,
             404,
         )
@@ -176,7 +184,7 @@ class TestStudentApi(unittest.TestCase):
     def test_schedule_returns_iso_timestamps_and_existing_fields(self):
         resp = self.client.get(
             "/api/student/schedule",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(resp.status_code, 200)
         items = resp.json()
@@ -220,7 +228,7 @@ class TestStudentApi(unittest.TestCase):
     def test_schedule_date_and_days_filtering(self):
         day_only = self.client.get(
             "/api/student/schedule?date=2026-11-10",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(day_only.status_code, 200)
         self.assertEqual(
@@ -230,7 +238,7 @@ class TestStudentApi(unittest.TestCase):
 
         seven_days = self.client.get(
             "/api/student/schedule?date=2026-11-10&days=7",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(seven_days.status_code, 200)
         self.assertEqual(
@@ -240,7 +248,7 @@ class TestStudentApi(unittest.TestCase):
 
         eight_days = self.client.get(
             "/api/student/schedule?date=2026-11-10&days=8",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(eight_days.status_code, 200)
         self.assertEqual(
@@ -251,7 +259,7 @@ class TestStudentApi(unittest.TestCase):
     def test_update_student_config(self):
         resp = self.client.put(
             "/api/student/config",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"group": "933/2", "optionals": []},
         )
         self.assertEqual(resp.status_code, 200)
@@ -259,20 +267,20 @@ class TestStudentApi(unittest.TestCase):
 
         sched = self.client.get(
             "/api/student/schedule",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         ).json()
         self.assertEqual([item["class_id"] for item in sched], ["cls-other-sub"])
 
         teacher_resp = self.client.put(
             "/api/student/config",
-            headers={"Authorization": "Bearer teacher-1"},
+            headers={"Authorization": bearer_value("teacher-1")},
             json={"group": "933/1", "optionals": []},
         )
         self.assertEqual(teacher_resp.status_code, 403)
 
         bad_group = self.client.put(
             "/api/student/config",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"group": "12/1", "optionals": []},
         )
         self.assertEqual(bad_group.status_code, 422)
@@ -320,7 +328,7 @@ class TestStudentApi(unittest.TestCase):
 
         cfg_resp = self.client.put(
             "/api/student/config",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"group": "1631/1", "optionals": ["Deep Learning"]},
         )
         self.assertEqual(cfg_resp.status_code, 200)
@@ -331,7 +339,7 @@ class TestStudentApi(unittest.TestCase):
         # Verify dynamic sessions were stored without removing IE3 sessions
         sched_resp = self.client.get(
             "/api/student/schedule?date=2026-11-10&days=1",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
         )
         self.assertEqual(sched_resp.status_code, 200)
         subjects = [item["subject"] for item in sched_resp.json()]
@@ -350,7 +358,7 @@ class TestStudentApi(unittest.TestCase):
     def test_checkin_present_and_left_early(self):
         present_resp = self.client.post(
             "/api/student/checkin",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"class_id": "cls-sub", "user_lat": 46.5743, "user_lng": 23.7841},
         )
         self.assertEqual(present_resp.status_code, 200)
@@ -358,7 +366,7 @@ class TestStudentApi(unittest.TestCase):
 
         left_early_resp = self.client.post(
             "/api/student/checkin",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"class_id": "cls-sub", "user_lat": 46.7732, "user_lng": 23.6236},
         )
         self.assertEqual(left_early_resp.status_code, 200)
@@ -368,7 +376,7 @@ class TestStudentApi(unittest.TestCase):
         # The native plugin posts the location as its `coords` object, with the class in params.
         resp = self.client.post(
             "/api/student/background-checkin",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={
                 "class_id": "cls-sub",
                 "coords": {"latitude": 46.5743, "longitude": 23.7841},
@@ -382,7 +390,7 @@ class TestStudentApi(unittest.TestCase):
     def test_background_checkin_rejects_flat_coordinates(self):
         resp = self.client.post(
             "/api/student/background-checkin",
-            headers={"Authorization": "Bearer student-1"},
+            headers={"Authorization": bearer_value("student-1")},
             json={"class_id": "cls-sub", "user_lat": 46.5743, "user_lng": 23.7841},
         )
         self.assertEqual(resp.status_code, 422)

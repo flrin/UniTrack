@@ -12,12 +12,13 @@ from database import Base, get_db
 from lab_matrix import calculate_final_grade, penalty_source_for
 from main import app
 from models import ClassSession, User
+from auth_support import bearer_value
 
-TEACHER = {"Authorization": "Bearer teacher-1"}  # teaches Baze de date to 933/1
-OTHER_TEACHER = {"Authorization": "Bearer teacher-2"}  # teaches Baze de date to 934/1
-OUTSIDER_TEACHER = {"Authorization": "Bearer teacher-3"}  # teaches Algoritmi only
-STUDENT = {"Authorization": "Bearer student-1"}
-OTHER_STUDENT = {"Authorization": "Bearer student-2"}
+TEACHER = {"Authorization": bearer_value("teacher-1")}  # teaches Baze de date to 933/1
+OTHER_TEACHER = {"Authorization": bearer_value("teacher-2")}  # teaches Baze de date to 934/1
+OUTSIDER_TEACHER = {"Authorization": bearer_value("teacher-3")}  # teaches Algoritmi only
+STUDENT = {"Authorization": bearer_value("student-1")}
+OTHER_STUDENT = {"Authorization": bearer_value("student-2")}
 
 SUBJECT = "Baze de date"
 GROUP = "933/1"
