@@ -18,3 +18,7 @@ build/
 
 # Uploaded files (feature 06)
 backend/uploads/
+
+# Demo video
+demo/demo.db
+demo/out/
